@@ -1,0 +1,3351 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>おとした ものが おちつづける</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b1d38;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // 決定論的乱数 (mulberry32)
+  // =========================================================
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // =========================================================
+  // WebAudio やさしい効果音シンセ（外部リソース不使用）
+  // =========================================================
+  const Sound = {
+    ctx: null,
+    muted: false,
+    scale: [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66],
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+    playPassFloor() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(480, now);
+      osc.frequency.exponentialRampToValueAtTime(170, now + 0.32);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    },
+    playBump(stepIdx, toneType) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const freq = this.scale[Math.min(stepIdx, this.scale.length - 1)];
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = toneType === 'bell' ? 'triangle' : (toneType === 'quack' ? 'sawtooth' : 'sine');
+      osc.frequency.setValueAtTime(freq, now);
+      if (toneType === 'quack') {
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.74, now + 0.12);
+      }
+      const vol = toneType === 'quack' ? 0.06 : 0.095;
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.28);
+
+      if (toneType === 'chord' || toneType === 'bell') {
+        const osc2 = this.ctx.createOscillator();
+        const g2 = this.ctx.createGain();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(freq * 1.25, now);
+        g2.gain.setValueAtTime(0.001, now);
+        g2.gain.linearRampToValueAtTime(vol * 0.45, now + 0.015);
+        g2.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+        osc2.connect(g2);
+        g2.connect(this.ctx.destination);
+        osc2.start(now);
+        osc2.stop(now + 0.28);
+      }
+    },
+    playSticker() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now + i * 0.05);
+        g.gain.setValueAtTime(0.001, now + i * 0.05);
+        g.gain.linearRampToValueAtTime(0.075, now + i * 0.05 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.05 + 0.24);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(now + i * 0.05);
+        osc.stop(now + i * 0.05 + 0.26);
+      });
+    },
+    playPop() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(360, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.08);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    }
+  };
+
+  // =========================================================
+  // 落とせる物 18種類
+  // =========================================================
+  const ITEM_TYPES = [
+    { id: 'apple',      r: 28, tone: 'soft',  color: '#ff4d5a' },
+    { id: 'chair',      r: 32, tone: 'soft',  color: '#e68a38' },
+    { id: 'piano',      r: 40, tone: 'chord', color: '#363645' },
+    { id: 'duck',       r: 27, tone: 'quack', color: '#ffd43b' },
+    { id: 'kettle',     r: 30, tone: 'bell',  color: '#ff6b6b' },
+    { id: 'bear',       r: 32, tone: 'soft',  color: '#c47d46' },
+    { id: 'watermelon', r: 32, tone: 'soft',  color: '#37b24d' },
+    { id: 'clock',      r: 29, tone: 'bell',  color: '#4dabf7' },
+    { id: 'sofa',       r: 39, tone: 'soft',  color: '#40c057' },
+    { id: 'bathtub',    r: 40, tone: 'bell',  color: '#74c0fc' },
+    { id: 'tricycle',   r: 35, tone: 'bell',  color: '#fa5252' },
+    { id: 'cake',       r: 31, tone: 'chord', color: '#f783ac' },
+    { id: 'fishbowl',   r: 30, tone: 'bell',  color: '#66d9e8' },
+    { id: 'tv',         r: 33, tone: 'chord', color: '#845ef7' },
+    { id: 'crown',      r: 29, tone: 'bell',  color: '#fcc419' },
+    { id: 'guitar',     r: 35, tone: 'chord', color: '#f76707' },
+    { id: 'cactus',     r: 31, tone: 'soft',  color: '#51cf66' },
+    { id: 'gift',       r: 32, tone: 'chord', color: '#f06595' }
+  ];
+
+  // =========================================================
+  // 地層・部屋の7ステージ（短時間でも次々移り変わる濃密な高さ）
+  // 各層ごとに4つの生き物部屋／テラス＋大ぶりな飾り10個以上を配置
+  // =========================================================
+  const LAYER_HEIGHT = 600;
+  const FLOOR_Y = 104;
+
+  const LAYERS = [
+    {
+      id: 'soil',
+      bgTop: '#8b5734',
+      bgBot: '#6b3f22',
+      stripe: 'rgba(255, 224, 178, 0.16)',
+      badgeBg: '#b06d3b',
+      accent: '#ffd43b',
+      roomBg: '#522e18',
+      roomWall: '#ffe8cc',
+      roomBorder: '#e09f67',
+      creatures: ['mole', 'hedgehog', 'squirrel', 'lopbunny'],
+      decors: ['treasure', 'veggie', 'lantern', 'ammonite', 'teapotset', 'acorn']
+    },
+    {
+      id: 'mushroom',
+      bgTop: '#5b3982',
+      bgBot: '#3f2561',
+      stripe: 'rgba(235, 195, 255, 0.15)',
+      badgeBg: '#7950f2',
+      accent: '#ffa8a8',
+      roomBg: '#331c4f',
+      roomWall: '#f3d9fa',
+      roomBorder: '#cc5de8',
+      creatures: ['bunny', 'owl', 'fox', 'pufffairy'],
+      decors: ['bigshroom', 'flowerpot', 'storybook', 'lantern', 'berrybush', 'wooddoor']
+    },
+    {
+      id: 'sea',
+      bgTop: '#1888a3',
+      bgBot: '#115d7a',
+      stripe: 'rgba(165, 248, 255, 0.18)',
+      badgeBg: '#15aabf',
+      accent: '#ffe066',
+      roomBg: '#0c445c',
+      roomWall: '#c5f6fa',
+      roomBorder: '#66d9e8',
+      creatures: ['angler', 'seal', 'octopus', 'otter'],
+      decors: ['pearlclam', 'submarine', 'coralarch', 'bubblecluster', 'kelp', 'starfish']
+    },
+    {
+      id: 'cloud',
+      bgTop: '#60b2f7',
+      bgBot: '#f59db9',
+      stripe: 'rgba(255, 255, 255, 0.28)',
+      badgeBg: '#4dabf7',
+      accent: '#fff3bf',
+      roomBg: '#4a89c7',
+      roomWall: '#fff9db',
+      roomBorder: '#ffffff',
+      creatures: ['sheep', 'bluebird', 'skycat', 'sunpuff'],
+      decors: ['rainbow', 'balloon', 'pinwheel', 'fluffcloud', 'bellharp', 'mobile']
+    },
+    {
+      id: 'crystal',
+      bgTop: '#a14987',
+      bgBot: '#6b2c68',
+      stripe: 'rgba(255, 210, 242, 0.18)',
+      badgeBg: '#e64980',
+      accent: '#ffd43b',
+      roomBg: '#4f1e4d',
+      roomWall: '#ffdeeb',
+      roomBorder: '#faa2c1',
+      creatures: ['turtle', 'penguin', 'crystalbear', 'chinchilla'],
+      decors: ['quartzcluster', 'candy', 'jewelcart', 'diamond', 'lollipop', 'heartgem']
+    },
+    {
+      id: 'cosmos',
+      bgTop: '#2a3275',
+      bgBot: '#181e52',
+      stripe: 'rgba(180, 205, 255, 0.15)',
+      badgeBg: '#4c6ef5',
+      accent: '#ffe066',
+      roomBg: '#161b47',
+      roomWall: '#dbe4ff',
+      roomBorder: '#91a7ff',
+      creatures: ['hamster', 'moonbunny', 'ufopup', 'starkid'],
+      decors: ['saturn', 'rocket', 'crescent', 'telescope', 'comet', 'stardust']
+    },
+    {
+      id: 'aurora',
+      bgTop: '#1f7870',
+      bgBot: '#572d78',
+      stripe: 'rgba(140, 255, 220, 0.20)',
+      badgeBg: '#20c997',
+      accent: '#fcc2d7',
+      roomBg: '#1b474d',
+      roomWall: '#e6fcf5',
+      roomBorder: '#63e6be',
+      creatures: ['unicorn', 'tapir', 'koala', 'panda'],
+      decors: ['aurorawave', 'musicbox', 'gear', 'pillowcloud', 'starlamp', 'dreambubble']
+    }
+  ];
+
+  // =========================================================
+  // ゲーム状態管理
+  // =========================================================
+  const state = {
+    time: 0,
+    cameraY: 0,
+    fallSpeed: 220,
+    idleTimer: 0,
+    openingStep: 0,
+    openingTimer: 0.18,
+    nextTypeCursor: 0,
+    shelf: [],
+    falling: [],
+    chainTimers: [],
+    collectedList: [],
+    collectedSet: new Set(),
+    stickers: [],
+    visitedLayerSet: new Set(),
+    visitedChunkSet: new Set(),
+    flyingStickers: [],
+    flyingCollects: [],
+    ripples: [],
+    particles: [],
+    chunkCache: new Map(),
+    drag: null,
+    luxuryLevel: 0,
+    zoom: 1,
+    targetZoom: 1,
+    shuffleAnim: 0
+  };
+
+  function getNextShelfItemType() {
+    const uncollected = ITEM_TYPES.filter(
+      t => !state.collectedSet.has(t.id) && !state.shelf.some(s => s && s.type.id === t.id)
+    );
+    let type;
+    if (uncollected.length > 0 && Math.random() < 0.82) {
+      type = uncollected[state.nextTypeCursor % uncollected.length];
+    } else {
+      type = ITEM_TYPES[state.nextTypeCursor % ITEM_TYPES.length];
+    }
+    state.nextTypeCursor++;
+    return type;
+  }
+
+  function initShelf() {
+    state.shelf = [];
+    for (let i = 0; i < 7; i++) {
+      state.shelf.push({
+        slot: i,
+        type: ITEM_TYPES[i],
+        pop: 1,
+        wobble: i * 0.9
+      });
+    }
+    state.nextTypeCursor = 7;
+  }
+  initShelf();
+
+  // =========================================================
+  // 濃密な地層チャンク生成（1層あたり4部屋・5〜6匹＋大ぶり飾り10個以上）
+  // =========================================================
+  function getChunk(chunkIndex) {
+    if (state.chunkCache.has(chunkIndex)) {
+      return state.chunkCache.get(chunkIndex);
+    }
+    const layerIdx = ((chunkIndex % LAYERS.length) + LAYERS.length) % LAYERS.length;
+    const layer = LAYERS[layerIdx];
+    const lap = Math.floor(chunkIndex / LAYERS.length);
+    const rand = mulberry32((chunkIndex + 11) * 7919);
+
+    // 1層(600px)の中に左右互い違いで4つの部屋・テラスを配置（空白帯ゼロ！）
+    const rooms = [
+      {
+        side: -1,
+        style: 'main',
+        yOffset: 105,
+        wRatio: 0.92,
+        h: 146,
+        creature: layer.creatures[0],
+        hasBuddy: true,
+        propKind: layer.decors[0],
+        blinkTimer: 0.5 + rand() * 2.5,
+        isBlinking: false,
+        happyJump: 0,
+        phase: rand() * Math.PI * 2
+      },
+      {
+        side: 1,
+        style: 'pod',
+        yOffset: 130,
+        wRatio: 0.84,
+        h: 132,
+        creature: layer.creatures[1],
+        hasBuddy: false,
+        propKind: layer.decors[1],
+        blinkTimer: 0.5 + rand() * 2.5,
+        isBlinking: false,
+        happyJump: 0,
+        phase: rand() * Math.PI * 2
+      },
+      {
+        side: 1,
+        style: 'main',
+        yOffset: 375,
+        wRatio: 0.92,
+        h: 146,
+        creature: layer.creatures[2],
+        hasBuddy: lap >= 1 || rand() > 0.45,
+        propKind: layer.decors[2],
+        blinkTimer: 0.5 + rand() * 2.5,
+        isBlinking: false,
+        happyJump: 0,
+        phase: rand() * Math.PI * 2
+      },
+      {
+        side: -1,
+        style: 'pod',
+        yOffset: 425,
+        wRatio: 0.84,
+        h: 132,
+        creature: layer.creatures[3],
+        hasBuddy: false,
+        propKind: layer.decors[3],
+        blinkTimer: 0.5 + rand() * 2.5,
+        isBlinking: false,
+        happyJump: 0,
+        phase: rand() * Math.PI * 2
+      }
+    ];
+
+    // 層のあちこちに大ぶりな飾りを10〜14個配置
+    const decorCount = 10 + Math.min(5, state.luxuryLevel + lap);
+    const decors = [];
+    const presetSpots = [
+      { side: -1, rx: 0.25, y: 268 },
+      { side: -1, rx: 0.78, y: 278 },
+      { side: -1, rx: 0.52, y: 552 },
+      { side:  1, rx: 0.30, y: 252 },
+      { side:  1, rx: 0.80, y: 245 },
+      { side:  1, rx: 0.48, y: 535 },
+      { side: -1, rx: 0.86, y: 34 },
+      { side:  1, rx: 0.84, y: 40 },
+      { side:  0, rx: 0.22, y: 185 },
+      { side:  0, rx: 0.78, y: 475 }
+    ];
+
+    for (let i = 0; i < decorCount; i++) {
+      const spot = presetSpots[i % presetSpots.length];
+      const jitterY = i >= presetSpots.length ? (rand() - 0.5) * 180 : (rand() - 0.5) * 26;
+      decors.push({
+        kind: layer.decors[i % layer.decors.length],
+        side: spot.side,
+        rx: Math.max(0.14, Math.min(0.88, spot.rx + (rand() - 0.5) * 0.12)),
+        yOffset: Math.max(30, Math.min(LAYER_HEIGHT - 30, spot.y + jitterY)),
+        scale: (spot.side === 0 ? 0.85 : 1.02) + rand() * 0.28,
+        phase: rand() * Math.PI * 2,
+        rot: (rand() - 0.5) * 0.28
+      });
+    }
+
+    const chunk = {
+      index: chunkIndex,
+      layerIdx,
+      layer,
+      lap,
+      luxurySnap: state.luxuryLevel,
+      rooms,
+      decors
+    };
+    state.chunkCache.set(chunkIndex, chunk);
+
+    if (state.chunkCache.size > 16) {
+      const oldestKey = state.chunkCache.keys().next().value;
+      state.chunkCache.delete(oldestKey);
+    }
+    return chunk;
+  }
+
+  // =========================================================
+  // 図形描画ヘルパー
+  // =========================================================
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStar(x, y, r, points, innerRatio, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * innerRatio;
+      const a = (i * Math.PI) / points - Math.PI / 2;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHeart(x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 14, size / 14);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.bezierCurveTo(-12, -2, -10, -12, 0, -5);
+    ctx.bezierCurveTo(10, -12, 12, -2, 0, 6);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawNoteIcon(x, y, size, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size * 0.19;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.ellipse(-size * 0.18, size * 0.24, size * 0.26, size * 0.19, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.2);
+    ctx.lineTo(0, -size * 0.44);
+    ctx.quadraticCurveTo(size * 0.38, -size * 0.28, size * 0.28, -size * 0.04);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCuteEyes(x, y, gap, size, isBlinking, lookDX, lookDY) {
+    for (let s = -1; s <= 1; s += 2) {
+      const ex = x + s * gap;
+      if (isBlinking) {
+        ctx.strokeStyle = '#2b1d1e';
+        ctx.lineWidth = Math.max(2, size * 0.42);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(ex, y, size * 0.72, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#24191c';
+        ctx.beginPath();
+        ctx.arc(ex, y, size, 0, Math.PI * 2);
+        ctx.fill();
+        const ox = Math.max(-size * 0.35, Math.min(size * 0.35, lookDX * size * 0.42));
+        const oy = Math.max(-size * 0.35, Math.min(size * 0.35, lookDY * size * 0.42));
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex + ox - size * 0.24, y + oy - size * 0.24, size * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawCheeksAndSmile(x, y, gap, color = '#ff8787') {
+    ctx.fillStyle = color;
+    ctx.globalAlpha *= 0.7;
+    ctx.beginPath();
+    ctx.ellipse(x - gap, y, 4.2, 2.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + gap, y, 4.2, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha /= 0.7;
+    ctx.strokeStyle = '#3b2325';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(x, y - 1, 3.2, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+  }
+
+  function drawMiniCrown(x, y, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffd43b';
+    ctx.strokeStyle = '#e67700';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-11, 5);
+    ctx.lineTo(-13, -6);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(0, -9);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(13, -6);
+    ctx.lineTo(11, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ff6b6b';
+    ctx.beginPath();
+    ctx.arc(0, 1, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 落とせる物 18種類のベクター描画
+  // =========================================================
+  function drawItemShape(typeId, r, t) {
+    ctx.save();
+    const s = r / 30;
+    ctx.scale(s, s);
+
+    switch (typeId) {
+      case 'apple': {
+        ctx.fillStyle = '#ff4757';
+        ctx.beginPath();
+        ctx.arc(-7, 3, 17, 0, Math.PI * 2);
+        ctx.arc(7, 3, 17, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.4)';
+        ctx.beginPath();
+        ctx.ellipse(-11, -4, 4.5, 7.5, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#6b4226';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, -11);
+        ctx.quadraticCurveTo(3, -22, 8, -23);
+        ctx.stroke();
+        ctx.fillStyle = '#51cf66';
+        ctx.beginPath();
+        ctx.ellipse(9, -17, 8.5, 4.8, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'chair': {
+        ctx.strokeStyle = '#b06427';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-13, -22); ctx.lineTo(-13, 22);
+        ctx.moveTo(12, 4);    ctx.lineTo(12, 22);
+        ctx.moveTo(-13, -13); ctx.lineTo(6, -13);
+        ctx.moveTo(-13, -4);  ctx.lineTo(6, -4);
+        ctx.moveTo(6, -22);   ctx.lineTo(6, 4);
+        ctx.stroke();
+        ctx.fillStyle = '#ff6b6b';
+        roundRect(-16, 1, 31, 8, 4);
+        ctx.fill();
+        break;
+      }
+      case 'piano': {
+        ctx.strokeStyle = '#212529';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(-20, 11); ctx.lineTo(-20, 24);
+        ctx.moveTo(17, 11);  ctx.lineTo(17, 24);
+        ctx.moveTo(-1, 11);  ctx.lineTo(-1, 22);
+        ctx.stroke();
+        ctx.fillStyle = '#2c2c3a';
+        ctx.beginPath();
+        ctx.moveTo(-24, 11);
+        ctx.lineTo(-24, -13);
+        ctx.quadraticCurveTo(-8, -24, 8, -13);
+        ctx.quadraticCurveTo(24, -4, 24, 11);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        roundRect(-21, 2, 41, 8, 2);
+        ctx.fill();
+        ctx.fillStyle = '#1a1a24';
+        for (let k = -17; k < 16; k += 6) ctx.fillRect(k, 2, 3, 5);
+        break;
+      }
+      case 'duck': {
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.ellipse(2, 9, 19, 13, 0, 0, Math.PI * 2);
+        ctx.arc(-8, -8, 11.5, 0, Math.PI * 2);
+        ctx.moveTo(17, 3); ctx.lineTo(25, -4); ctx.lineTo(20, 12);
+        ctx.fill();
+        ctx.fillStyle = '#ff922b';
+        ctx.beginPath();
+        ctx.ellipse(-19, -6, 6.5, 3.8, 0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#212529';
+        ctx.beginPath();
+        ctx.arc(-10, -10, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f59f00';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(3, 9, 7.5, 0.2, Math.PI - 0.2);
+        ctx.stroke();
+        break;
+      }
+      case 'kettle': {
+        ctx.strokeStyle = '#343a40';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.arc(0, -8, 15, Math.PI, 0);
+        ctx.stroke();
+        ctx.strokeStyle = '#ff5252';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(13, 5);
+        ctx.quadraticCurveTo(23, -1, 24, -9);
+        ctx.stroke();
+        ctx.fillStyle = '#ff5252';
+        ctx.beginPath();
+        ctx.arc(0, 6, 17, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        [[-7, 4], [5, 2], [-1, 12], [8, 11], [-9, 12]].forEach(([px, py]) => {
+          ctx.beginPath();
+          ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(0, -12, 4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'bear': {
+        ctx.fillStyle = '#c47d46';
+        [[-13, -17, 6.5], [13, -17, 6.5], [-15, 6, 5.5], [15, 6, 5.5], [-10, 20, 6.5], [10, 20, 6.5]].forEach(([bx, by, br]) => {
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.beginPath();
+        ctx.arc(0, 9, 13.5, 0, Math.PI * 2);
+        ctx.arc(0, -8, 13.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe8cc';
+        ctx.beginPath();
+        ctx.arc(0, 10, 7.5, 0, Math.PI * 2);
+        ctx.arc(0, -5, 5.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2b1d12';
+        ctx.beginPath();
+        ctx.arc(-5, -11, 2.2, 0, Math.PI * 2);
+        ctx.arc(5, -11, 2.2, 0, Math.PI * 2);
+        ctx.arc(0, -6.5, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff4d6d';
+        ctx.beginPath();
+        ctx.moveTo(0, 1); ctx.lineTo(-8, -3); ctx.lineTo(-8, 5); ctx.closePath();
+        ctx.moveTo(0, 1); ctx.lineTo(8, -3);  ctx.lineTo(8, 5);  ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'watermelon': {
+        ctx.fillStyle = '#2f9e44';
+        ctx.beginPath();
+        ctx.arc(0, 0, 21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#1b4332';
+        ctx.lineWidth = 3.8;
+        for (let sx = -11; sx <= 11; sx += 7.5) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -19);
+          ctx.quadraticCurveTo(sx * 1.4, 0, sx, 19);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.3)';
+        ctx.beginPath();
+        ctx.arc(-7, -7, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'clock': {
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath();
+        ctx.arc(-13, -17, 6.5, Math.PI * 0.8, Math.PI * 1.9);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(13, -17, 6.5, Math.PI * 1.1, Math.PI * 2.2);
+        ctx.fill();
+        ctx.fillStyle = '#339af0';
+        ctx.beginPath();
+        ctx.arc(0, 2, 19, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 2, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#212529';
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 2);
+        ctx.lineTo(Math.cos(t * 2.5) * 9, 2 + Math.sin(t * 2.5) * 9);
+        ctx.moveTo(0, 2);
+        ctx.lineTo(0, -6);
+        ctx.stroke();
+        break;
+      }
+      case 'sofa': {
+        ctx.fillStyle = '#2b8a3e';
+        roundRect(-22, -15, 44, 24, 9);
+        ctx.fill();
+        ctx.fillStyle = '#51cf66';
+        roundRect(-26, -4, 10, 19, 5);
+        ctx.fill();
+        roundRect(16, -4, 10, 19, 5);
+        ctx.fill();
+        roundRect(-18, 2, 36, 13, 6);
+        ctx.fill();
+        ctx.fillStyle = '#ffe066';
+        roundRect(-14, -7, 10, 10, 3);
+        ctx.fill();
+        ctx.fillStyle = '#ff8787';
+        roundRect(4, -7, 10, 10, 3);
+        ctx.fill();
+        break;
+      }
+      case 'bathtub': {
+        ctx.fillStyle = '#a5d8ff';
+        [[-15, -8, 6.5], [-5, -11, 8.5], [6, -10, 7.5], [15, -7, 6.5]].forEach(([bx, by, br]) => {
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#74c0fc';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-24, -4);
+        ctx.lineTo(24, -4);
+        ctx.quadraticCurveTo(22, 17, 11, 17);
+        ctx.lineTo(-11, 17);
+        ctx.quadraticCurveTo(-22, 17, -24, -4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        roundRect(-26, -7, 52, 5, 2.5);
+        ctx.fill();
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath();
+        ctx.arc(-14, 19, 3.3, 0, Math.PI * 2);
+        ctx.arc(14, 19, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'tricycle': {
+        ctx.strokeStyle = '#fa5252';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-11, 11); ctx.lineTo(2, -4); ctx.lineTo(13, 11);
+        ctx.moveTo(9, -13);  ctx.lineTo(13, 11);
+        ctx.stroke();
+        ctx.fillStyle = '#fcc419';
+        roundRect(-7, -8, 11, 5, 2);
+        ctx.fill();
+        roundRect(5, -16, 9, 4, 2);
+        ctx.fill();
+        ctx.fillStyle = '#343a40';
+        ctx.beginPath();
+        ctx.arc(-13, 12, 8.5, 0, Math.PI * 2);
+        ctx.arc(14, 10, 10.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-13, 12, 3.8, 0, Math.PI * 2);
+        ctx.arc(14, 10, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'cake': {
+        ctx.fillStyle = '#fff0f6';
+        roundRect(-19, -4, 38, 21, 5);
+        ctx.fill();
+        ctx.fillStyle = '#f783ac';
+        roundRect(-19, 5, 38, 6, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ff4d6d';
+        [-11, 0, 11].forEach(cx => {
+          ctx.beginPath();
+          ctx.arc(cx, -7, 4.8, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = '#74c0fc';
+        ctx.fillRect(-2.5, -19, 5, 10);
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.ellipse(0, -23, 3.3, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'fishbowl': {
+        ctx.fillStyle = 'rgba(102, 217, 232, 0.65)';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 3, 19, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        roundRect(-10, -18, 20, 5, 2.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ff6b6b';
+        ctx.beginPath();
+        ctx.ellipse(-2, 4, 7.5, 4.8, 0, 0, Math.PI * 2);
+        ctx.moveTo(5, 4); ctx.lineTo(11, -1); ctx.lineTo(11, 9); ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#212529';
+        ctx.beginPath();
+        ctx.arc(-5.5, 3, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'tv': {
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-8, -23); ctx.lineTo(0, -12); ctx.lineTo(8, -23);
+        ctx.stroke();
+        ctx.fillStyle = '#7950f2';
+        roundRect(-21, -12, 42, 30, 7);
+        ctx.fill();
+        ctx.fillStyle = '#a5d8ff';
+        roundRect(-16, -7, 25, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = '#fff3bf';
+        ctx.beginPath();
+        ctx.arc(-3.5, 3, 5 + Math.sin(t * 5) * 1.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(14, -2, 2.8, 0, Math.PI * 2);
+        ctx.arc(14, 7, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'crown': {
+        ctx.fillStyle = '#fcc419';
+        ctx.strokeStyle = '#e67700';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(-19, 13);
+        ctx.lineTo(-22, -9);
+        ctx.lineTo(-8, 2);
+        ctx.lineTo(0, -15);
+        ctx.lineTo(8, 2);
+        ctx.lineTo(22, -9);
+        ctx.lineTo(19, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ff4d6d';
+        ctx.beginPath();
+        ctx.arc(0, 5, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#339af0';
+        ctx.beginPath();
+        ctx.arc(-10, 6, 2.8, 0, Math.PI * 2);
+        ctx.arc(10, 6, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'guitar': {
+        ctx.fillStyle = '#5c3c1e';
+        ctx.fillRect(-3, -25, 6, 20);
+        ctx.fillStyle = '#f76707';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+        ctx.arc(0, 12, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#3d210a';
+        ctx.beginPath();
+        ctx.arc(0, 5, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff3bf';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(-1.5, -23); ctx.lineTo(-1.5, 17);
+        ctx.moveTo(1.5, -23);  ctx.lineTo(1.5, 17);
+        ctx.stroke();
+        break;
+      }
+      case 'cactus': {
+        ctx.fillStyle = '#e07a5f';
+        ctx.beginPath();
+        ctx.moveTo(-13, 6); ctx.lineTo(13, 6); ctx.lineTo(9, 22); ctx.lineTo(-9, 22);
+        ctx.closePath();
+        ctx.fill();
+        roundRect(-15, 3, 30, 5, 2);
+        ctx.fill();
+        ctx.fillStyle = '#40c057';
+        roundRect(-7.5, -19, 15, 24, 7.5);
+        ctx.fill();
+        roundRect(-17, -11, 10, 6, 3);
+        ctx.fill();
+        roundRect(-17, -17, 6, 10, 3);
+        ctx.fill();
+        roundRect(7.5, -8, 10, 6, 3);
+        ctx.fill();
+        roundRect(11.5, -15, 6, 11, 3);
+        ctx.fill();
+        ctx.fillStyle = '#ff6b9d';
+        ctx.beginPath();
+        ctx.arc(0, -21, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'gift': {
+        ctx.fillStyle = '#f06595';
+        roundRect(-18, -11, 36, 30, 5);
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.fillRect(-4, -11, 8, 30);
+        ctx.fillRect(-18, 0, 36, 7.5);
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.ellipse(-7.5, -16, 7.5, 4.8, -0.4, 0, Math.PI * 2);
+        ctx.ellipse(7.5, -16, 7.5, 4.8, 0.4, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // かわいい生き物 全28種（各層4種）描画
+  // =========================================================
+  function drawCuteCreature(kind, isBlinking, lookDX, lookDY, lux, t, phase) {
+    const sway = Math.sin(t * 2.5 + phase) * 0.08;
+    ctx.save();
+
+    switch (kind) {
+      case 'mole': {
+        ctx.fillStyle = '#75533e';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 21, 23, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#edd2b5';
+        ctx.beginPath();
+        ctx.ellipse(0, 8, 13, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -6, 7.5, 3.3, isBlinking, lookDX, lookDY);
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(-7.5, -6, 5.5, 0, Math.PI * 2);
+        ctx.arc(7.5, -6, 5.5, 0, Math.PI * 2);
+        ctx.moveTo(-2, -6); ctx.lineTo(2, -6);
+        ctx.stroke();
+        ctx.fillStyle = '#ff8787';
+        ctx.beginPath();
+        ctx.arc(0, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'hedgehog': {
+        ctx.fillStyle = '#a47148';
+        for (let a = Math.PI * 0.85; a <= Math.PI * 2.15; a += 0.34) {
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * 18, Math.sin(a) * 17 + 1, 9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffe8cc';
+        ctx.beginPath();
+        ctx.arc(0, 4, 17, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, 1, 6.5, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 6, 10);
+        ctx.fillStyle = '#5c3c1e';
+        ctx.beginPath();
+        ctx.arc(0, 3, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'squirrel': {
+        ctx.fillStyle = '#e67700';
+        ctx.beginPath();
+        ctx.arc(17, 2 + sway * 12, 13, 0, Math.PI * 2);
+        ctx.arc(21, -8 + sway * 12, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f08c00';
+        ctx.beginPath();
+        ctx.arc(-9, -18, 5.5, 0, Math.PI * 2);
+        ctx.arc(9, -18, 5.5, 0, Math.PI * 2);
+        ctx.arc(0, 3, 18, 0, Math.PI * 2);
+        ctx.arc(0, -8, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff4e6';
+        ctx.beginPath();
+        ctx.arc(0, 7, 10, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -9, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -4, 9);
+        break;
+      }
+      case 'lopbunny': {
+        ctx.fillStyle = '#e6ccb2';
+        ctx.beginPath();
+        ctx.ellipse(-16, -2, 5.5, 13, 0.35 + sway, 0, Math.PI * 2);
+        ctx.ellipse(16, -2, 5.5, 13, -0.35 - sway, 0, Math.PI * 2);
+        ctx.arc(0, 5, 17, 0, Math.PI * 2);
+        ctx.arc(0, -7, 14, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -3, 8.5);
+        break;
+      }
+      case 'bunny': {
+        ctx.fillStyle = '#fff5f5';
+        ctx.save();
+        ctx.rotate(sway);
+        ctx.beginPath();
+        ctx.ellipse(-8, -25, 4.8, 13, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(8, -25, 4.8, 13, 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.beginPath();
+        ctx.arc(0, 4, 18, 0, Math.PI * 2);
+        ctx.arc(0, -10, 14.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff6b6b';
+        ctx.beginPath();
+        ctx.arc(0, -18, 15, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-6, -23, 2.5, 0, Math.PI * 2);
+        ctx.arc(5, -24, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -10, 6.5, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -5, 9, '#faa2c1');
+        break;
+      }
+      case 'owl': {
+        ctx.fillStyle = '#9775fa';
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 20, 21, 0, 0, Math.PI * 2);
+        ctx.moveTo(-16, -15); ctx.lineTo(-10, -22); ctx.lineTo(-4, -17);
+        ctx.moveTo(16, -15);  ctx.lineTo(10, -22);  ctx.lineTo(4, -17);
+        ctx.fill();
+        ctx.fillStyle = '#f3f0ff';
+        ctx.beginPath();
+        ctx.arc(-7, -5, 7.5, 0, Math.PI * 2);
+        ctx.arc(7, -5, 7.5, 0, Math.PI * 2);
+        ctx.ellipse(0, 9, 12, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -5, 7, 3.4, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath();
+        ctx.moveTo(-3.5, -2); ctx.lineTo(3.5, -2); ctx.lineTo(0, 3); ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'fox': {
+        ctx.fillStyle = '#ff922b';
+        ctx.beginPath();
+        ctx.moveTo(-15, -8); ctx.lineTo(-13, -24); ctx.lineTo(-3, -14);
+        ctx.moveTo(15, -8);  ctx.lineTo(13, -24);  ctx.lineTo(3, -14);
+        ctx.arc(0, 5, 17, 0, Math.PI * 2);
+        ctx.arc(0, -7, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff4e6';
+        ctx.beginPath();
+        ctx.ellipse(-7, -3, 7, 5, 0, 0, Math.PI * 2);
+        ctx.ellipse(7, -3, 7, 5, 0, 0, Math.PI * 2);
+        ctx.arc(0, 8, 10, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 6.5, 3.1, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#2b1d12';
+        ctx.beginPath();
+        ctx.arc(0, -3, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'pufffairy': {
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.beginPath();
+        ctx.ellipse(-18, -3, 8, 5, -0.3 + sway * 2, 0, Math.PI * 2);
+        ctx.ellipse(18, -3, 8, 5, 0.3 - sway * 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#eebefa';
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+        drawStar(0, -21, 6, 5, 0.5, '#ffe066');
+        drawCuteEyes(0, -2, 6, 3.2, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 3, 9, '#f783ac');
+        break;
+      }
+      case 'angler': {
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(0, -18);
+        ctx.quadraticCurveTo(-10, -30, -15, -22);
+        ctx.stroke();
+        ctx.fillStyle = '#fff3bf';
+        ctx.beginPath();
+        ctx.arc(-15, -21, 5 + Math.sin(t * 5) * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4dabf7';
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, 0, Math.PI * 2);
+        ctx.moveTo(17, 0); ctx.lineTo(27, -9); ctx.lineTo(27, 8); ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#c5f6fa';
+        ctx.beginPath();
+        ctx.arc(-2, 6, 12, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(-3, -4, 7, 3.4, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(-3, 2, 9.5);
+        break;
+      }
+      case 'seal': {
+        ctx.fillStyle = '#f8f9fa';
+        ctx.beginPath();
+        ctx.ellipse(0, 5, 21, 16, 0, 0, Math.PI * 2);
+        ctx.arc(0, -7, 15, 0, Math.PI * 2);
+        ctx.ellipse(-19, 10, 6, 3.5, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(19, 10, 6, 3.5, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 6, 3.2, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -3, 9, '#ffa8a8');
+        break;
+      }
+      case 'octopus': {
+        ctx.fillStyle = '#ff8787';
+        for (let i = -2; i <= 2; i++) {
+          ctx.beginPath();
+          ctx.arc(i * 7, 15 + Math.sin(t * 4 + i) * 2, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -2, 6.5, 3.2, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#fff0f6';
+        ctx.beginPath();
+        ctx.arc(0, 5, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'otter': {
+        ctx.fillStyle = '#9c6644';
+        ctx.beginPath();
+        ctx.arc(-11, -13, 4.5, 0, Math.PI * 2);
+        ctx.arc(11, -13, 4.5, 0, Math.PI * 2);
+        ctx.ellipse(0, 4, 18, 17, 0, 0, Math.PI * 2);
+        ctx.arc(0, -7, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ede0d4';
+        ctx.beginPath();
+        ctx.ellipse(0, -4, 9, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -9, 6, 3.0, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#f783ac';
+        ctx.beginPath();
+        ctx.arc(0, 8, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'sheep': {
+        ctx.fillStyle = '#ffffff';
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * 14, Math.sin(a) * 13, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffe8cc';
+        ctx.beginPath();
+        ctx.arc(0, -2, 12.5, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -3, 5.5, 3.0, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 2, 8);
+        break;
+      }
+      case 'bluebird': {
+        ctx.fillStyle = '#339af0';
+        ctx.beginPath();
+        ctx.arc(0, 1, 18, 0, Math.PI * 2);
+        ctx.ellipse(-18, 2 + sway * 14, 6, 4, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(18, 2 + sway * 14, 6, 4, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e7f5ff';
+        ctx.beginPath();
+        ctx.arc(0, 6, 12, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -4, 6.5, 3.1, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath();
+        ctx.moveTo(-3.5, -1); ctx.lineTo(3.5, -1); ctx.lineTo(0, 4); ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'skycat': {
+        ctx.fillStyle = '#fff9db';
+        ctx.beginPath();
+        ctx.ellipse(-19, 3, 7, 4, -0.3 + sway, 0, Math.PI * 2);
+        ctx.ellipse(19, 3, 7, 4, 0.3 - sway, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-14, -7); ctx.lineTo(-12, -21); ctx.lineTo(-2, -13);
+        ctx.moveTo(14, -7);  ctx.lineTo(12, -21);  ctx.lineTo(2, -13);
+        ctx.arc(0, 3, 17, 0, Math.PI * 2);
+        ctx.arc(0, -6, 14, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -7, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -2, 8.5, '#faa2c1');
+        break;
+      }
+      case 'sunpuff': {
+        ctx.fillStyle = '#ffd43b';
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+          ctx.beginPath();
+          ctx.arc(Math.cos(a + t * 0.6) * 17, Math.sin(a + t * 0.6) * 17, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#fff3bf';
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -2, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 3, 8.5, '#ff8787');
+        break;
+      }
+      case 'turtle': {
+        ctx.fillStyle = '#69db7c';
+        ctx.beginPath();
+        ctx.arc(-16, -4, 10, 0, Math.PI * 2);
+        ctx.arc(-10, 14, 5.5, 0, Math.PI * 2);
+        ctx.arc(13, 14, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#da77f2';
+        ctx.beginPath();
+        ctx.arc(3, 8, 19, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        drawStar(3, -1, 7, 4, 0.45, '#fff0f6');
+        drawCuteEyes(-17, -6, 4.2, 2.6, isBlinking, lookDX, lookDY);
+        break;
+      }
+      case 'penguin': {
+        ctx.fillStyle = '#f06595';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 18, 20, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 5, 12, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -6, 5.8, 3.0, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath();
+        ctx.ellipse(0, -2, 4, 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'crystalbear': {
+        ctx.fillStyle = '#63e6be';
+        ctx.beginPath();
+        ctx.arc(-11, -16, 6, 0, Math.PI * 2);
+        ctx.arc(11, -16, 6, 0, Math.PI * 2);
+        ctx.arc(0, 4, 17, 0, Math.PI * 2);
+        ctx.arc(0, -6, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e6fcf5';
+        ctx.beginPath();
+        ctx.arc(0, -3, 6, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 5.8, 3.0, isBlinking, lookDX, lookDY);
+        drawHeart(0, 8, 8, '#f783ac');
+        break;
+      }
+      case 'chinchilla': {
+        ctx.fillStyle = '#d0bfff';
+        ctx.beginPath();
+        ctx.ellipse(-13, -16, 7, 9, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(13, -16, 7, 9, 0.3, 0, Math.PI * 2);
+        ctx.arc(0, 2, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f3f0ff';
+        ctx.beginPath();
+        ctx.arc(0, 7, 11, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -4, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 1, 8.5, '#faa2c1');
+        break;
+      }
+      case 'hamster': {
+        ctx.fillStyle = '#ffa94d';
+        ctx.beginPath();
+        ctx.arc(-10, -18, 5.5, 0, Math.PI * 2);
+        ctx.arc(10, -18, 5.5, 0, Math.PI * 2);
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff4e6';
+        ctx.beginPath();
+        ctx.arc(0, 5, 12, 0, Math.PI * 2);
+        ctx.arc(-10, -2, 6.5, 0, Math.PI * 2);
+        ctx.arc(10, -2, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -7, 6.5, 3.1, isBlinking, lookDX, lookDY);
+        ctx.strokeStyle = 'rgba(165,216,255,0.85)';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, -4, 21, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+      case 'moonbunny': {
+        ctx.fillStyle = '#fff3bf';
+        ctx.beginPath();
+        ctx.ellipse(-7, -23, 4.5, 12, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(7, -23, 4.5, 12, 0.15, 0, Math.PI * 2);
+        ctx.arc(0, 2, 17, 0, Math.PI * 2);
+        ctx.arc(0, -8, 14, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 6, 3.0, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -3, 8.5, '#ff8787');
+        break;
+      }
+      case 'ufopup': {
+        ctx.fillStyle = '#ffd8a8';
+        ctx.beginPath();
+        ctx.ellipse(-13, -7, 5, 9, 0.3, 0, Math.PI * 2);
+        ctx.ellipse(13, -7, 5, 9, -0.3, 0, Math.PI * 2);
+        ctx.arc(0, -7, 13, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 5.5, 2.9, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#74c0fc';
+        ctx.beginPath();
+        ctx.ellipse(0, 7, 23, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe066';
+        [-12, 0, 12].forEach(lx => {
+          ctx.beginPath();
+          ctx.arc(lx, 7, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'starkid': {
+        drawStar(0, 0, 22, 5, 0.55, '#ffe066');
+        drawCuteEyes(0, -2, 5.8, 3.0, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, 3, 8.5, '#ff8787');
+        break;
+      }
+      case 'unicorn': {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-12, -10); ctx.lineTo(-10, -22); ctx.lineTo(-4, -14);
+        ctx.moveTo(12, -10);  ctx.lineTo(10, -22);  ctx.lineTo(4, -14);
+        ctx.arc(0, 4, 17, 0, Math.PI * 2);
+        ctx.arc(0, -7, 14, 0, Math.PI * 2);
+        ctx.fill();
+        // パステルたてがみ＆虹色ツノ
+        ['#ff8787', '#ffd43b', '#74c0fc'].forEach((c, idx) => {
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(11 + idx * 1.5, -12 + idx * 6, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.moveTo(-3.5, -19); ctx.lineTo(3.5, -19); ctx.lineTo(0, -32); ctx.closePath();
+        ctx.fill();
+        drawCuteEyes(0, -7, 6, 3.1, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -2, 8.5, '#faa2c1');
+        break;
+      }
+      case 'tapir': {
+        ctx.fillStyle = '#f783ac';
+        ctx.beginPath();
+        ctx.ellipse(0, 3, 19, 16, 0, 0, Math.PI * 2);
+        ctx.arc(-6, -9, 13, 0, Math.PI * 2);
+        ctx.ellipse(-17, -6, 6.5, 4.5, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#a5d8ff';
+        ctx.beginPath();
+        ctx.ellipse(6, 4, 11, 13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(-7, -11, 5.5, 2.9, isBlinking, lookDX, lookDY);
+        break;
+      }
+      case 'koala': {
+        ctx.fillStyle = '#adb5bd';
+        ctx.beginPath();
+        ctx.arc(-15, -10, 7.5, 0, Math.PI * 2);
+        ctx.arc(15, -10, 7.5, 0, Math.PI * 2);
+        ctx.arc(0, 4, 16, 0, Math.PI * 2);
+        ctx.arc(0, -7, 13.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f1f3f5';
+        ctx.beginPath();
+        ctx.arc(-15, -10, 4, 0, Math.PI * 2);
+        ctx.arc(15, -10, 4, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -8, 6, 2.9, isBlinking, lookDX, lookDY);
+        ctx.fillStyle = '#495057';
+        ctx.beginPath();
+        ctx.ellipse(0, -4, 3, 4.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'panda': {
+        ctx.fillStyle = '#343a40';
+        ctx.beginPath();
+        ctx.arc(-12, -17, 6, 0, Math.PI * 2);
+        ctx.arc(12, -17, 6, 0, Math.PI * 2);
+        ctx.ellipse(0, 6, 18, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, -5, 14.5, 0, Math.PI * 2);
+        ctx.arc(0, 8, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#343a40';
+        ctx.beginPath();
+        ctx.ellipse(-6, -6, 4.2, 3.3, -0.2, 0, Math.PI * 2);
+        ctx.ellipse(6, -6, 4.2, 3.3, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        drawCuteEyes(0, -6, 6, 2.5, isBlinking, lookDX, lookDY);
+        drawCheeksAndSmile(0, -1, 8.5, '#faa2c1');
+        break;
+      }
+    }
+
+    if (lux >= 2) {
+      drawMiniCrown(0, -27, 0.78);
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 大ぶりな地層飾り＆部屋小物（36種対応）描画
+  // =========================================================
+  function drawDecor(kind, x, y, scale, rot, t, phase) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    const sway = Math.sin(t * 2 + phase);
+
+    switch (kind) {
+      case 'treasure':
+        ctx.fillStyle = '#b06427';
+        roundRect(-18, -10, 36, 24, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 3.5;
+        ctx.strokeRect(-16, -8, 32, 20);
+        ctx.fillStyle = '#ffd43b';
+        ctx.fillRect(-4, -3, 8, 7);
+        break;
+      case 'veggie':
+        ctx.fillStyle = '#ff922b';
+        ctx.beginPath();
+        ctx.moveTo(-9, -6); ctx.lineTo(9, -6); ctx.lineTo(0, 18); ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#51cf66';
+        ctx.beginPath();
+        ctx.ellipse(-4, -11, 4, 7, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(4, -11, 4, 7, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'teapotset':
+        ctx.fillStyle = '#ff8787';
+        ctx.beginPath();
+        ctx.arc(0, 2, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(-9, 2, 5, Math.PI * 0.5, Math.PI * 1.5);
+        ctx.moveTo(9, 4); ctx.lineTo(15, -3);
+        ctx.stroke();
+        break;
+      case 'acorn':
+        ctx.fillStyle = '#d98236';
+        ctx.beginPath();
+        ctx.arc(0, 3, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#754624';
+        ctx.beginPath();
+        ctx.arc(0, -2, 12, Math.PI, 0);
+        ctx.fill();
+        break;
+      case 'ammonite':
+        ctx.fillStyle = '#f3d9b1';
+        ctx.beginPath();
+        ctx.arc(0, 0, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#9c6644';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let a = 0; a < Math.PI * 4; a += 0.3) {
+          const r = a * 1.15;
+          if (a === 0) ctx.moveTo(r, 0);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.stroke();
+        break;
+      case 'lantern':
+        ctx.fillStyle = 'rgba(255, 243, 191, 0.35)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 20 + sway * 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        roundRect(-9, -11, 18, 22, 6);
+        ctx.fill();
+        ctx.fillStyle = '#fff9db';
+        ctx.beginPath();
+        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'bigshroom':
+        ctx.fillStyle = '#fff4e6';
+        roundRect(-6, -2, 12, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = '#fa5252';
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        [[-9, -7, 3.5], [0, -13, 3.5], [9, -6, 3.2]].forEach(([px, py, pr]) => {
+          ctx.beginPath();
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      case 'flowerpot':
+        ctx.fillStyle = '#e07a5f';
+        roundRect(-10, 4, 20, 14, 3);
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 3) {
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * 7, -7 + Math.sin(a) * 7, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ff6b6b';
+        ctx.beginPath();
+        ctx.arc(0, -7, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'storybook':
+        ctx.fillStyle = '#74c0fc';
+        roundRect(-15, -9, 30, 20, 3);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        roundRect(-12, -6, 11, 14, 2);
+        ctx.fill();
+        roundRect(1, -6, 11, 14, 2);
+        ctx.fill();
+        drawStar(6.5, 1, 4.5, 5, 0.5, '#ffd43b');
+        break;
+      case 'berrybush':
+        ctx.fillStyle = '#40c057';
+        ctx.beginPath();
+        ctx.arc(-8, 3, 11, 0, Math.PI * 2);
+        ctx.arc(8, 3, 11, 0, Math.PI * 2);
+        ctx.arc(0, -5, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff6b9d';
+        [[-7, 2], [6, 4], [1, -6]].forEach(([bx, by]) => {
+          ctx.beginPath();
+          ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      case 'wooddoor':
+        ctx.fillStyle = '#c97a40';
+        ctx.strokeStyle = '#ffe066';
+        ctx.lineWidth = 2.5;
+        roundRect(-12, -16, 24, 30, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(6, 1, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'pearlclam':
+        ctx.fillStyle = '#f783ac';
+        ctx.beginPath();
+        ctx.ellipse(0, 7, 17, 9, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, -4, 16, 8, -0.28 + sway * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff9db';
+        ctx.beginPath();
+        ctx.arc(2, 2, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'submarine':
+        ctx.fillStyle = '#ffd43b';
+        roundRect(-18, -9, 36, 19, 9.5);
+        ctx.fill();
+        ctx.fillRect(-4, -17, 8, 9);
+        ctx.fillStyle = '#74c0fc';
+        ctx.beginPath();
+        ctx.arc(-5, 0, 5, 0, Math.PI * 2);
+        ctx.arc(7, 0, 5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'coralarch':
+        ctx.strokeStyle = '#ff8787';
+        ctx.lineWidth = 5.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 16); ctx.lineTo(0, -11);
+        ctx.moveTo(0, 4);  ctx.lineTo(-13, -8);
+        ctx.moveTo(0, -1); ctx.lineTo(13, -12);
+        ctx.stroke();
+        break;
+      case 'bubblecluster':
+        ctx.fillStyle = 'rgba(200, 248, 255, 0.45)';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        [[-7, 4, 8], [7, -4, 10], [3, 10, 6]].forEach(([bx, by, br]) => {
+          ctx.beginPath();
+          ctx.arc(bx, by + sway * 4, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+        break;
+      case 'kelp':
+        ctx.strokeStyle = '#38d9a9';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-5, 18);
+        ctx.quadraticCurveTo(-5 + sway * 9, 0, -5 - sway * 6, -18);
+        ctx.moveTo(6, 18);
+        ctx.quadraticCurveTo(6 - sway * 8, 2, 6 + sway * 6, -14);
+        ctx.stroke();
+        break;
+      case 'starfish':
+        drawStar(0, 0, 15, 5, 0.48, '#ff922b');
+        break;
+      case 'rainbow':
+        ['#ff6b6b', '#ffd43b', '#51cf66', '#4dabf7'].forEach((c, idx) => {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = 3.8;
+          ctx.beginPath();
+          ctx.arc(0, 10, 22 - idx * 3.8, Math.PI, 0);
+          ctx.stroke();
+        });
+        break;
+      case 'balloon':
+        ctx.fillStyle = '#ff6b6b';
+        ctx.beginPath();
+        ctx.arc(0, -6 + sway * 3, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(0, -6 + sway * 3, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#c97a40';
+        roundRect(-5, 11 + sway * 3, 10, 7, 2);
+        ctx.fill();
+        break;
+      case 'pinwheel':
+        ctx.save();
+        ctx.rotate(t * 2.2 + phase);
+        ['#ff6b6b', '#ffd43b', '#4dabf7', '#51cf66'].forEach(c => {
+          ctx.rotate(Math.PI / 2);
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.moveTo(0, 0); ctx.lineTo(14, -5); ctx.lineTo(11, 9); ctx.closePath();
+          ctx.fill();
+        });
+        ctx.restore();
+        break;
+      case 'fluffcloud':
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.beginPath();
+        ctx.arc(-12, 4, 11, 0, Math.PI * 2);
+        ctx.arc(0, -2, 15, 0, Math.PI * 2);
+        ctx.arc(13, 4, 11, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'bellharp':
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(0, -2, 11, Math.PI, 0);
+        ctx.lineTo(13, 10); ctx.lineTo(-13, 10); ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#e67700';
+        ctx.beginPath();
+        ctx.arc(0, 11, 4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'mobile':
+        drawStar(0, sway * 4, 14, 5, 0.5, '#fff3bf');
+        break;
+      case 'quartzcluster':
+        ctx.fillStyle = '#f3d9fa';
+        ctx.beginPath();
+        ctx.moveTo(-12, 14); ctx.lineTo(-15, -4); ctx.lineTo(-6, -15); ctx.lineTo(-1, 14);
+        ctx.moveTo(-4, 14);  ctx.lineTo(-3, -10); ctx.lineTo(4, -21);  ctx.lineTo(9, 14);
+        ctx.moveTo(6, 14);   ctx.lineTo(9, -3);   ctx.lineTo(16, -11); ctx.lineTo(15, 14);
+        ctx.fill();
+        break;
+      case 'candy':
+        ctx.fillStyle = '#ff8787';
+        ctx.beginPath();
+        ctx.moveTo(-11, 0); ctx.lineTo(-20, -8); ctx.lineTo(-20, 8); ctx.closePath();
+        ctx.moveTo(11, 0);  ctx.lineTo(20, -8);  ctx.lineTo(20, 8);  ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'jewelcart':
+        ctx.fillStyle = '#74c0fc';
+        drawStar(-6, -6, 8, 4, 0.5, '#ffd43b');
+        drawStar(6, -6, 8, 4, 0.5, '#ff8787');
+        ctx.fillStyle = '#868e96';
+        roundRect(-15, -2, 30, 14, 4);
+        ctx.fill();
+        break;
+      case 'diamond':
+        drawStar(0, 0, 15, 4, 0.45, '#fcc2d7');
+        break;
+      case 'lollipop':
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, 4); ctx.lineTo(0, 19);
+        ctx.stroke();
+        ctx.fillStyle = '#ff6b9d';
+        ctx.beginPath();
+        ctx.arc(0, -4, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff0f6';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, -4, 6, 0, Math.PI * 1.5);
+        ctx.stroke();
+        break;
+      case 'heartgem':
+        drawHeart(0, 3, 18, '#ff6b9d');
+        break;
+      case 'saturn':
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f783ac';
+        ctx.lineWidth = 3.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 23, 6.5, -0.25, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      case 'rocket':
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 10, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fa5252';
+        ctx.beginPath();
+        ctx.arc(0, -12, 7.5, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#4dabf7';
+        ctx.beginPath();
+        ctx.arc(0, -1, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'crescent':
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath();
+        ctx.arc(0, 0, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#202761';
+        ctx.beginPath();
+        ctx.arc(6, -3, 12, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'telescope':
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-12, 4); ctx.lineTo(12, -8);
+        ctx.stroke();
+        ctx.strokeStyle = '#adb5bd';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(0, 0); ctx.lineTo(-7, 15);
+        ctx.moveTo(0, 0); ctx.lineTo(7, 15);
+        ctx.stroke();
+        break;
+      case 'comet':
+        ctx.strokeStyle = 'rgba(116,192,252,0.65)';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-18, -9); ctx.lineTo(6, 4);
+        ctx.stroke();
+        drawStar(8, 5, 10, 5, 0.5, '#ffe066');
+        break;
+      case 'stardust':
+        drawStar(-6, -4, 10 + sway * 1.5, 5, 0.45, '#ffe066');
+        drawStar(8, 7, 7, 5, 0.45, '#a5d8ff');
+        break;
+      case 'aurorawave':
+        ctx.strokeStyle = 'rgba(150, 242, 215, 0.65)';
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-22, 0);
+        ctx.quadraticCurveTo(-8, -14 + sway * 7, 6, 0);
+        ctx.quadraticCurveTo(16, 12 - sway * 7, 23, 0);
+        ctx.stroke();
+        break;
+      case 'musicbox':
+        ctx.fillStyle = '#fcc2d7';
+        roundRect(-14, -4, 28, 18, 4);
+        ctx.fill();
+        drawStar(0, -12 + sway * 2, 8, 5, 0.5, '#ffd43b');
+        break;
+      case 'gear':
+        ctx.save();
+        ctx.rotate(t + phase);
+        ctx.strokeStyle = '#ffd43b';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 11, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let i = 0; i < 6; i++) {
+          ctx.rotate(Math.PI / 3);
+          ctx.fillStyle = '#ffd43b';
+          ctx.fillRect(-3, -17, 6, 5);
+        }
+        ctx.restore();
+        break;
+      case 'pillowcloud':
+        ctx.fillStyle = '#fff0f6';
+        roundRect(-16, -9, 32, 18, 8);
+        ctx.fill();
+        drawStar(0, 0, 6, 5, 0.5, '#ffd43b');
+        break;
+      case 'starlamp':
+        drawStar(0, sway * 3, 14, 5, 0.5, '#96f2d7');
+        break;
+      case 'dreambubble':
+        ctx.fillStyle = 'rgba(250, 162, 193, 0.45)';
+        ctx.strokeStyle = '#96f2d7';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, sway * 4, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // レイアウト計算（細い明るい左右帯＋中央落下レーン＋左右の生き物部屋ゾーン）
+  // =========================================================
+  function getLayout() {
+    const stripW = 60;
+    const leftStripX = 10;
+    const rightStripX = W - 10 - stripW;
+    const shaftW = Math.min(340, Math.max(230, W * 0.29));
+    const shaftLeft = (W - shaftW) * 0.5;
+    const shaftRight = shaftLeft + shaftW;
+    const leftZoneX = leftStripX + stripW + 10;
+    const leftZoneW = Math.max(130, shaftLeft - leftZoneX - 8);
+    const rightZoneX = shaftRight + 8;
+    const rightZoneW = Math.max(130, rightStripX - rightZoneX - 10);
+
+    return {
+      stripW,
+      leftStripX,
+      rightStripX,
+      shaftW,
+      shaftLeft,
+      shaftRight,
+      shaftCenterX: W * 0.5,
+      leftZoneX,
+      leftZoneW,
+      rightZoneX,
+      rightZoneW
+    };
+  }
+
+  // =========================================================
+  // 生き物の部屋＆テラス描画（1層に4箇所配置）
+  // =========================================================
+  function drawCreatureRoom(chunk, room, screenY, dt, L) {
+    const layer = chunk.layer;
+    const zoneX = room.side < 0 ? L.leftZoneX : L.rightZoneX;
+    const zoneW = room.side < 0 ? L.leftZoneW : L.rightZoneW;
+    const roomW = Math.min(250, zoneW * room.wRatio);
+    const roomH = room.h;
+    const rx = room.side < 0 ? zoneX + (zoneW - roomW) * 0.55 : zoneX + (zoneW - roomW) * 0.45;
+    const ry = screenY - roomH * 0.5;
+
+    // 瞬き更新（放置中も常に瞬き）
+    room.blinkTimer -= dt;
+    if (room.blinkTimer <= 0) {
+      if (room.isBlinking) {
+        room.isBlinking = false;
+        room.blinkTimer = 1.9 + Math.random() * 2.4;
+      } else {
+        room.isBlinking = true;
+        room.blinkTimer = 0.14;
+      }
+    }
+    if (room.happyJump > 0) {
+      room.happyJump = Math.max(0, room.happyJump - dt * 2.2);
+    }
+
+    const breath = 1 + Math.sin(state.time * 2.8 + room.phase) * 0.048;
+    const jumpY = -Math.sin(room.happyJump * Math.PI) * 15;
+
+    // 一番近い落下物へ視線を向ける
+    let lookDX = -room.side * 0.65;
+    let lookDY = 0;
+    if (state.falling.length > 0) {
+      let bestDist = 99999;
+      const cx0 = rx + roomW * 0.5;
+      const cy0 = ry + roomH * 0.6;
+      for (let i = state.falling.length - 1; i >= Math.max(0, state.falling.length - 8); i--) {
+        const it = state.falling[i];
+        const d = Math.abs(it.y - cy0);
+        if (d < bestDist) {
+          bestDist = d;
+          const dx = it.x - cx0;
+          const dy = it.y - cy0;
+          const len = Math.hypot(dx, dy) || 1;
+          lookDX = dx / len;
+          lookDY = dy / len;
+        }
+      }
+    }
+
+    const lux = Math.max(chunk.luxurySnap, state.luxuryLevel);
+
+    ctx.save();
+    // 明るい断面部屋ドーム（中はあたたかく明るい壁紙！）
+    ctx.fillStyle = layer.roomWall;
+    ctx.strokeStyle = lux >= 3 ? '#ffd43b' : layer.roomBorder;
+    ctx.lineWidth = lux >= 3 ? 5.5 : 4.5;
+    roundRect(rx, ry, roomW, roomH, room.style === 'pod' ? 38 : 28);
+    ctx.fill();
+    ctx.stroke();
+
+    // 部屋下部の床板＆ラグ
+    ctx.fillStyle = layer.roomBorder;
+    roundRect(rx + 6, ry + roomH - 22, roomW - 12, 16, 8);
+    ctx.fill();
+    ctx.fillStyle = layer.accent;
+    ctx.beginPath();
+    ctx.ellipse(rx + roomW * 0.5, ry + roomH - 18, roomW * 0.34, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 壁の窓または額縁飾り
+    const propX = room.side < 0 ? rx + 36 : rx + roomW - 36;
+    if (room.style === 'main') {
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.strokeStyle = layer.badgeBg;
+      ctx.lineWidth = 2.5;
+      roundRect(propX - 15, ry + 26, 30, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+      drawStar(propX, ry + 39, 7, 5, 0.5, layer.badgeBg);
+    }
+
+    // 部屋の中の小物家具（テーブル＆層モチーフアイテム）
+    drawDecor(room.propKind, propX, ry + roomH - 36, 0.85, 0, state.time, room.phase);
+
+    // 蓄積豪華レベル1以上：カラフルなガーランド旗
+    if (lux >= 1) {
+      const flags = ['#ff6b6b', '#ffd43b', '#51cf66', '#4dabf7', '#f06595'];
+      const nFlags = 5;
+      for (let i = 0; i < nFlags; i++) {
+        const fx = rx + 24 + i * ((roomW - 48) / (nFlags - 1));
+        ctx.fillStyle = flags[i % flags.length];
+        ctx.beginPath();
+        ctx.moveTo(fx - 7, ry + 7);
+        ctx.lineTo(fx + 7, ry + 7);
+        ctx.lineTo(fx, ry + 19);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // 蓄積豪華レベル2以上：天井ミニシャンデリア
+    if (lux >= 2 && room.style === 'main') {
+      const chX = rx + roomW * 0.5;
+      ctx.strokeStyle = '#f59f00';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(chX, ry + 4); ctx.lineTo(chX, ry + 17);
+      ctx.moveTo(chX - 12, ry + 17); ctx.lineTo(chX + 12, ry + 17);
+      ctx.stroke();
+      [-12, 0, 12].forEach(ox => {
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath();
+        ctx.arc(chX + ox, ry + 15, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    // メインの生き物（呼吸＆瞬き＆連鎖リアクションジャンプ）
+    const cx = room.side < 0 ? rx + roomW * 0.64 : rx + roomW * 0.36;
+    const cy = ry + roomH - 38 + jumpY;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(2 - breath, breath);
+    drawCuteCreature(room.creature, room.isBlinking, lookDX, lookDY, lux, state.time, room.phase);
+    ctx.restore();
+
+    // 仲良しミニ相棒（より賑やかに！）
+    if (room.hasBuddy && roomW > 165) {
+      const bx = room.side < 0 ? cx + 38 : cx - 38;
+      const by = ry + roomH - 30 + jumpY * 0.7;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(0.56 * breath, 0.56 * (2 - breath));
+      drawCuteCreature(room.creature, room.isBlinking, lookDX, lookDY, 0, state.time, room.phase + 1.4);
+      ctx.restore();
+    }
+
+    // 近くで連鎖が起きた時の歓喜マーク（ハートや音符）
+    if (room.happyJump > 0.1) {
+      drawHeart(cx + (room.side < 0 ? 18 : -18), cy - 34, 11, '#ff4d6d');
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 落下列のレーン計算＆連れ落ちドミノ連鎖ロジック
+  // =========================================================
+  function getLaneCount() {
+    const n = state.falling.length;
+    if (n >= 17) return 3;
+    if (n >= 8) return 2;
+    return 1;
+  }
+
+  function getLaneX(laneIdx, laneCount, rankInLane, L) {
+    if (laneCount === 1) {
+      // 1列のときは互い違いに少しジグザグに並んで列の連なりがくっきり見える
+      return L.shaftCenterX + (rankInLane % 2 === 0 ? -16 : 16);
+    }
+    if (laneCount === 2) {
+      const offset = Math.min(62, L.shaftW * 0.22);
+      return L.shaftCenterX + (laneIdx === 0 ? -offset : offset) + (rankInLane % 2 === 0 ? -7 : 7);
+    }
+    const offset = Math.min(92, L.shaftW * 0.31);
+    return L.shaftCenterX + (laneIdx - 1) * offset;
+  }
+
+  function triggerNearbyRoomJoy(screenY) {
+    const startChunk = Math.floor((state.cameraY - 100) / LAYER_HEIGHT);
+    const endChunk = Math.floor((state.cameraY + H + 100) / LAYER_HEIGHT);
+    for (let ci = startChunk; ci <= endChunk; ci++) {
+      if (ci < 0 || !state.chunkCache.has(ci)) continue;
+      const chunk = state.chunkCache.get(ci);
+      const topY = ci * LAYER_HEIGHT - state.cameraY;
+      for (const rm of chunk.rooms) {
+        if (Math.abs((topY + rm.yOffset) - screenY) < 150) {
+          rm.happyJump = 1;
+        }
+      }
+    }
+  }
+
+  function spawnChainEffect(x, y, chainStep, color) {
+    state.particles.push({
+      kind: 'ring',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 12,
+      maxSize: 40 + Math.min(36, chainStep * 6),
+      life: 0.42,
+      maxLife: 0.42,
+      color: chainStep >= 2 ? '#ffd43b' : color
+    });
+
+    const n = Math.min(8, 4 + chainStep);
+    for (let i = 0; i < n; i++) {
+      const a = (Math.PI * 2 * i) / n + Math.random() * 0.4;
+      const sp = 65 + Math.random() * 85;
+      state.particles.push({
+        kind: i % 3 === 0 ? 'note' : 'star',
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        size: 8 + Math.min(6, chainStep),
+        life: 0.62,
+        maxLife: 0.62,
+        color: ['#ffd43b', '#ff6b6b', '#74c0fc', '#63e6be'][i % 4]
+      });
+    }
+  }
+
+  // 列の上から下へ順番にゴン！ゴン！ゴン！とぶつかって一緒にグッと落ちる「連れ落ち連鎖」
+  function startDominoChain(laneItems, startIdx) {
+    let step = 0;
+    for (let idx = startIdx; idx >= 0; idx--) {
+      const targetItem = laneItems[idx];
+      const nextBelow = idx > 0 ? laneItems[idx - 1] : null;
+      const delay = step * 0.072;
+      const currentStep = step;
+      state.chainTimers.push({
+        delay,
+        fn: () => {
+          targetItem.squash = 1.34;
+          targetItem.surgeY = 44; // 下へグッと連れ落ち！
+          targetItem.vRot = (currentStep % 2 === 0 ? 1 : -1) * 4.5;
+          const hitX = nextBelow ? (targetItem.x + nextBelow.x) * 0.5 : targetItem.x;
+          const hitY = nextBelow ? (targetItem.y + nextBelow.y) * 0.5 : targetItem.y + 18;
+          Sound.playBump(currentStep, targetItem.type.tone);
+          spawnChainEffect(hitX, hitY, currentStep + 1, targetItem.type.color);
+          triggerNearbyRoomJoy(hitY);
+        }
+      });
+      step++;
+    }
+  }
+
+  function registerCollection(type, fromX, fromY) {
+    if (state.collectedSet.has(type.id)) return;
+    state.collectedSet.add(type.id);
+    const slotIdx = state.collectedList.length;
+    state.collectedList.push({
+      type,
+      pop: 0.01,
+      ready: false
+    });
+
+    // 左の明るいコレクション帯へキラリと飛んでいく視覚演出
+    const dest = getLeftCollectionSlotPos(slotIdx);
+    state.flyingCollects.push({
+      type,
+      slotIdx,
+      startX: fromX,
+      startY: fromY,
+      destX: dest.x,
+      destY: dest.y,
+      t: 0,
+      dur: 0.48
+    });
+  }
+
+  function updateLuxuryAndZoom() {
+    const count = state.falling.length;
+    // 短い遊びでも豪華化が実感できるよう 4, 8, 13, 18個で段階アップ
+    state.luxuryLevel = count >= 18 ? 4 : (count >= 13 ? 3 : (count >= 8 ? 2 : (count >= 4 ? 1 : 0)));
+    state.targetZoom = Math.max(0.68, 1 - Math.max(0, count - 6) * 0.011);
+  }
+
+  function spawnFallingItem(type, x, y, initialVy = 460) {
+    const L = getLayout();
+    const clampedX = Math.max(L.shaftLeft + 26, Math.min(L.shaftRight - 26, x));
+    const alreadyBelow = y >= FLOOR_Y;
+
+    // どのレーンに入るか決定
+    const laneCount = Math.max(1, state.falling.length + 1 >= 17 ? 3 : (state.falling.length + 1 >= 8 ? 2 : 1));
+    const laneCounts = [0, 0, 0];
+    state.falling.forEach(it => { laneCounts[it.lane % laneCount]++; });
+    let chosenLane = 0;
+    let minLen = 9999;
+    for (let l = 0; l < laneCount; l++) {
+      if (laneCounts[l] < minLen) {
+        minLen = laneCounts[l];
+        chosenLane = l;
+      }
+    }
+
+    const item = {
+      type,
+      x: clampedX,
+      y,
+      vx: 0,
+      vy: initialVy,
+      rot: (Math.random() - 0.5) * 0.35,
+      vRot: (Math.random() - 0.5) * 1.6,
+      mode: alreadyBelow ? 'plunging' : 'aboveFloor',
+      lane: chosenLane,
+      surgeY: 0,
+      squash: 1,
+      bumpCooldown: 0,
+      phase: Math.random() * Math.PI * 2
+    };
+
+    if (alreadyBelow) {
+      triggerFloorPass(clampedX, type);
+    }
+
+    state.falling.push(item);
+    updateLuxuryAndZoom();
+  }
+
+  function triggerFloorPass(x, type) {
+    Sound.playPassFloor();
+    registerCollection(type, x, FLOOR_Y + 12);
+
+    state.ripples.push({
+      x,
+      y: FLOOR_Y,
+      r: 14,
+      alpha: 1,
+      color: type.color
+    });
+    for (let i = 0; i < 9; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 50 + Math.random() * 100;
+      state.particles.push({
+        kind: 'spark',
+        x,
+        y: FLOOR_Y + 4,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp * 0.4 + 55,
+        size: 4.5 + Math.random() * 4,
+        life: 0.55,
+        maxLife: 0.55,
+        color: i % 2 === 0 ? '#ffd43b' : type.color
+      });
+    }
+  }
+
+  // 通り過ぎた層のシール獲得（層から右帯へ大きなシールが飛んでペタッと貼られる！）
+  function checkLayerSticker(chunkIndex) {
+    if (chunkIndex < 0 || state.visitedChunkSet.has(chunkIndex)) return;
+    state.visitedChunkSet.add(chunkIndex);
+
+    const layerIdx = chunkIndex % LAYERS.length;
+    const layer = LAYERS[layerIdx];
+    const existingIdx = state.stickers.findIndex(s => s.layerIdx === layerIdx);
+
+    let targetSlot = existingIdx;
+    if (existingIdx === -1) {
+      targetSlot = state.stickers.length;
+      state.stickers.push({
+        layerIdx,
+        layer,
+        pop: 0.01,
+        ready: false,
+        laps: 1,
+        gold: state.luxuryLevel >= 2
+      });
+    } else {
+      state.stickers[existingIdx].laps++;
+      if (state.luxuryLevel >= 2) state.stickers[existingIdx].gold = true;
+    }
+
+    const dest = getRightStickerSlotPos(targetSlot);
+    state.flyingStickers.push({
+      layer,
+      slotIdx: targetSlot,
+      gold: state.luxuryLevel >= 2 || existingIdx !== -1,
+      startX: W * 0.62,
+      startY: Math.min(H - 90, FLOOR_Y + 230),
+      destX: dest.x,
+      destY: dest.y,
+      t: 0,
+      dur: 0.55
+    });
+  }
+
+  // =========================================================
+  // 上部棚＆左右の細く明るいコレクション帯の座標計算
+  // =========================================================
+  function getShelfSlotPos(slotIdx) {
+    const startX = 96;
+    const endX = W - 156;
+    const count = state.shelf.length;
+    const step = (endX - startX) / count;
+    return {
+      x: startX + step * (slotIdx + 0.5),
+      y: 56
+    };
+  }
+
+  function getShuffleBtnPos() {
+    return { x: W - 108, y: 54, r: 23 };
+  }
+
+  function getMuteBtnPos() {
+    return { x: W - 44, y: 54, r: 21 };
+  }
+
+  function getLeftCollectionSlotPos(idx) {
+    const L = getLayout();
+    const total = Math.max(1, state.collectedList.length);
+    const availH = H - (FLOOR_Y + 14) - 24;
+    if (total <= 11) {
+      const step = Math.min(50, availH / Math.max(1, total));
+      return {
+        x: L.leftStripX + L.stripW * 0.5,
+        y: FLOOR_Y + 42 + idx * step,
+        r: 19
+      };
+    }
+    // 12〜18個溜まったら互い違いジグザグ配置で大アイコンのまま全部収める
+    const step = Math.min(36, (availH - 20) / Math.max(1, total - 1));
+    return {
+      x: L.leftStripX + (idx % 2 === 0 ? 20 : L.stripW - 20),
+      y: FLOOR_Y + 38 + idx * step,
+      r: 16.5
+    };
+  }
+
+  function getRightStickerSlotPos(idx) {
+    const L = getLayout();
+    const availH = H - (FLOOR_Y + 14) - 24;
+    const step = Math.min(76, availH / LAYERS.length);
+    return {
+      x: L.rightStripX + L.stripW * 0.5,
+      y: FLOOR_Y + 48 + idx * step,
+      r: 23
+    };
+  }
+
+  // =========================================================
+  // タッチ・ドラッグ操作（タップ即落とし＆ドラッグ自由落とし両方対応）
+  // =========================================================
+  function getCanvasPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.init();
+    const p = getCanvasPos(e);
+    state.idleTimer = 0;
+
+    // 音オン／オフ切り替え
+    const mb = getMuteBtnPos();
+    if (Math.hypot(p.x - mb.x, p.y - mb.y) <= mb.r + 8) {
+      Sound.muted = !Sound.muted;
+      if (!Sound.muted) Sound.playPop();
+      return;
+    }
+
+    // 棚シャッフル丸ボタン
+    const sb = getShuffleBtnPos();
+    if (Math.hypot(p.x - sb.x, p.y - sb.y) <= sb.r + 8) {
+      state.shuffleAnim = 1;
+      Sound.playPop();
+      state.shelf.forEach(slot => {
+        slot.type = getNextShelfItemType();
+        slot.pop = 1.4;
+      });
+      return;
+    }
+
+    // 右帯の層シールをタップでぷるんと弾む
+    for (let i = 0; i < state.stickers.length; i++) {
+      if (!state.stickers[i].ready) continue;
+      const sp = getRightStickerSlotPos(i);
+      if (Math.hypot(p.x - sp.x, p.y - sp.y) <= sp.r + 8) {
+        state.stickers[i].pop = 1.5;
+        Sound.playPop();
+        spawnChainEffect(sp.x, sp.y, 2, state.stickers[i].layer.accent);
+        return;
+      }
+    }
+
+    // 左帯のコレクション絵をタップでぷるんと弾む
+    for (let i = 0; i < state.collectedList.length; i++) {
+      if (!state.collectedList[i].ready) continue;
+      const cp = getLeftCollectionSlotPos(i);
+      if (Math.hypot(p.x - cp.x, p.y - cp.y) <= cp.r + 6) {
+        state.collectedList[i].pop = 1.5;
+        Sound.playPop();
+        return;
+      }
+    }
+
+    // 上部棚アイテムのタップまたはドラッグ開始
+    for (let i = 0; i < state.shelf.length; i++) {
+      const pos = getShelfSlotPos(i);
+      if (Math.hypot(p.x - pos.x, p.y - pos.y) <= 46) {
+        const pickedType = state.shelf[i].type;
+        state.shelf[i].type = getNextShelfItemType();
+        state.shelf[i].pop = 0.2;
+        Sound.playPop();
+
+        state.drag = {
+          pointerId: e.pointerId,
+          mode: 'new',
+          type: pickedType,
+          startX: p.x,
+          startY: p.y,
+          x: p.x,
+          y: p.y,
+          prevX: p.x,
+          prevY: p.y,
+          crossedFloor: p.y > FLOOR_Y
+        };
+        return;
+      }
+    }
+
+    // 落下中の列のアイテムを掴んで揺らしたりぶつけたりする操作
+    for (let i = state.falling.length - 1; i >= 0; i--) {
+      const it = state.falling[i];
+      const hitR = it.type.r * state.zoom + 16;
+      if (Math.hypot(p.x - it.x, p.y - it.y) <= hitR) {
+        Sound.playPop();
+        state.drag = {
+          pointerId: e.pointerId,
+          mode: 'existing',
+          item: it,
+          startX: p.x,
+          startY: p.y,
+          x: p.x,
+          y: p.y,
+          prevX: p.x,
+          prevY: p.y
+        };
+        return;
+      }
+    }
+
+    // 部屋の中の生き物をタップすると喜んでジャンプ！
+    const startChunk = Math.floor((state.cameraY - 80) / LAYER_HEIGHT);
+    const endChunk = Math.floor((state.cameraY + H + 80) / LAYER_HEIGHT);
+    const L = getLayout();
+    for (let ci = startChunk; ci <= endChunk; ci++) {
+      if (ci < 0 || !state.chunkCache.has(ci)) continue;
+      const chunk = state.chunkCache.get(ci);
+      const topY = ci * LAYER_HEIGHT - state.cameraY;
+      for (const rm of chunk.rooms) {
+        const zoneX = rm.side < 0 ? L.leftZoneX : L.rightZoneX;
+        const zoneW = rm.side < 0 ? L.leftZoneW : L.rightZoneW;
+        const ry = topY + rm.yOffset;
+        if (p.x >= zoneX && p.x <= zoneX + zoneW && Math.abs(p.y - ry) < rm.h * 0.55) {
+          rm.happyJump = 1;
+          Sound.playPop();
+          spawnChainEffect(p.x, p.y, 1, chunk.layer.accent);
+          return;
+        }
+      }
+    }
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!state.drag || e.pointerId !== state.drag.pointerId) return;
+    state.idleTimer = 0;
+    const p = getCanvasPos(e);
+    state.drag.prevX = state.drag.x;
+    state.drag.prevY = state.drag.y;
+    state.drag.x = Math.max(76, Math.min(W - 76, p.x));
+    state.drag.y = Math.max(28, Math.min(H - 36, p.y));
+
+    if (state.drag.mode === 'new' && !state.drag.crossedFloor && state.drag.y > FLOOR_Y) {
+      state.drag.crossedFloor = true;
+      triggerFloorPass(state.drag.x, state.drag.type);
+    }
+    if (state.drag.mode === 'existing') {
+      const L = getLayout();
+      state.drag.item.x = Math.max(L.shaftLeft + 24, Math.min(L.shaftRight - 24, state.drag.x));
+      state.drag.item.y = Math.max(FLOOR_Y + 26, state.drag.y);
+    }
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (!state.drag || (e && e.pointerId !== state.drag.pointerId)) return;
+    const L = getLayout();
+    if (state.drag.mode === 'new') {
+      const moved = Math.hypot(state.drag.x - state.drag.startX, state.drag.y - state.drag.startY);
+      // 短いタップだけでも中央レーンに向かって気持ちよく床を突き抜けて落ちる！
+      let dropX = state.drag.x;
+      if (moved < 18) {
+        dropX = L.shaftCenterX + (Math.random() - 0.5) * (L.shaftW * 0.4);
+      }
+      spawnFallingItem(state.drag.type, dropX, state.drag.y, 480);
+    } else if (state.drag.mode === 'existing') {
+      // 掴んだ落下物を離すとその列で連れ落ち連鎖発動！
+      const laneItems = state.falling
+        .filter(it => it.mode === 'parade' && it.lane === state.drag.item.lane)
+        .sort((a, b) => b.y - a.y); // index 0 が一番下
+      const idx = laneItems.indexOf(state.drag.item);
+      if (idx >= 0) {
+        startDominoChain(laneItems, idx);
+      }
+    }
+    state.drag = null;
+  }
+
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  // =========================================================
+  // メイン更新ループ
+  // =========================================================
+  function update(dt) {
+    state.time += dt;
+    const L = getLayout();
+
+    // 開幕すぐにリンゴ・椅子・ピアノ・アヒルが順番に床を突き抜けて列になり連鎖を見せる！
+    if (state.openingStep < 4) {
+      state.openingTimer -= dt;
+      if (state.openingTimer <= 0) {
+        const slotIdx = state.openingStep;
+        const pos = getShelfSlotPos(slotIdx);
+        const dropType = state.shelf[slotIdx].type;
+        state.shelf[slotIdx].type = getNextShelfItemType();
+        state.shelf[slotIdx].pop = 0.25;
+        const targetX = L.shaftCenterX + (state.openingStep % 2 === 0 ? -18 : 18);
+        spawnFallingItem(dropType, (pos.x * 0.25 + targetX * 0.75), pos.y + 8, 460);
+        state.openingStep++;
+        state.openingTimer = 0.55;
+      }
+    } else if (!state.drag) {
+      // 放置（30秒以上無操作含む）でも約3.6秒ごとに新しい物がコロンと落ちて列が伸び連鎖し続ける
+      state.idleTimer += dt;
+      if (state.idleTimer >= 3.6 && state.falling.length < 24) {
+        state.idleTimer = 0;
+        const pickIdx = Math.floor(state.time * 3) % state.shelf.length;
+        const dropType = state.shelf[pickIdx].type;
+        state.shelf[pickIdx].type = getNextShelfItemType();
+        state.shelf[pickIdx].pop = 0.25;
+        const targetX = L.shaftCenterX + ((state.falling.length % 3) - 1) * 36;
+        spawnFallingItem(dropType, targetX, 64, 460);
+      }
+    }
+
+    // カメラは一度も着地せずずっと下へ落ち続ける
+    const targetSpeed = 215 + Math.min(85, state.falling.length * 2.6);
+    state.fallSpeed += (targetSpeed - state.fallSpeed) * Math.min(1, dt * 3);
+    state.cameraY += state.fallSpeed * dt;
+
+    // 通り過ぎた層のシール判定（層の中央を通り過ぎた瞬間にシール獲得！）
+    const passedChunk = Math.floor((state.cameraY + H * 0.42) / LAYER_HEIGHT);
+    checkLayerSticker(passedChunk);
+
+    state.zoom += (state.targetZoom - state.zoom) * Math.min(1, dt * 3.5);
+    if (state.shuffleAnim > 0) state.shuffleAnim = Math.max(0, state.shuffleAnim - dt * 2.5);
+
+    // 予約された連れ落ちドミノ連鎖タイマー実行
+    for (let i = state.chainTimers.length - 1; i >= 0; i--) {
+      state.chainTimers[i].delay -= dt;
+      if (state.chainTimers[i].delay <= 0) {
+        const fn = state.chainTimers[i].fn;
+        state.chainTimers.splice(i, 1);
+        fn();
+      }
+    }
+
+    // UIアイコンの弾み復元
+    for (const slot of state.shelf) slot.pop += (1 - slot.pop) * Math.min(1, dt * 8);
+    for (const c of state.collectedList) {
+      if (c.ready) c.pop += (1 - c.pop) * Math.min(1, dt * 8);
+    }
+    for (const st of state.stickers) {
+      if (st.ready) st.pop += (1 - st.pop) * Math.min(1, dt * 8);
+    }
+
+    // 飛んでいく左帯コレクションアイコン
+    for (let i = state.flyingCollects.length - 1; i >= 0; i--) {
+      const fc = state.flyingCollects[i];
+      fc.t += dt / fc.dur;
+      const dest = getLeftCollectionSlotPos(fc.slotIdx);
+      fc.destX = dest.x;
+      fc.destY = dest.y;
+      if (fc.t >= 1) {
+        if (state.collectedList[fc.slotIdx]) {
+          state.collectedList[fc.slotIdx].ready = true;
+          state.collectedList[fc.slotIdx].pop = 1.55;
+        }
+        state.flyingCollects.splice(i, 1);
+      }
+    }
+
+    // 飛んでいく右帯層シール
+    for (let i = state.flyingStickers.length - 1; i >= 0; i--) {
+      const fs = state.flyingStickers[i];
+      fs.t += dt / fs.dur;
+      const dest = getRightStickerSlotPos(fs.slotIdx);
+      fs.destX = dest.x;
+      fs.destY = dest.y;
+      if (fs.t >= 1) {
+        if (state.stickers[fs.slotIdx]) {
+          state.stickers[fs.slotIdx].ready = true;
+          state.stickers[fs.slotIdx].pop = 1.6;
+        }
+        Sound.playSticker();
+        spawnChainEffect(dest.x, dest.y, 2, fs.layer.accent);
+        state.flyingStickers.splice(i, 1);
+      }
+    }
+
+    // 落下アイテム列の物理＆整列更新
+    const laneCount = getLaneCount();
+    // レーン数を再バランス
+    let paradeIdx = 0;
+    const laneBuckets = [[], [], []];
+    for (const it of state.falling) {
+      if (it.mode === 'parade') {
+        it.lane = paradeIdx % laneCount;
+        laneBuckets[it.lane].push(it);
+        paradeIdx++;
+      }
+    }
+
+    const bottomAnchorY = H - 64;
+    const topLimitY = FLOOR_Y + 62;
+
+    // 1. すでに列（パレード）に入っている物たちの位置更新
+    for (let l = 0; l < laneCount; l++) {
+      const bucket = laneBuckets[l]; // index 0 が一番古く先頭（一番下）
+      const nInLane = bucket.length;
+      if (nInLane === 0) continue;
+      const availSpan = Math.max(120, bottomAnchorY - topLimitY);
+      const stepY = Math.min(62 * state.zoom, availSpan / Math.max(1, nInLane));
+
+      for (let r = 0; r < nInLane; r++) {
+        const it = bucket[r];
+        if (state.drag && state.drag.mode === 'existing' && state.drag.item === it) continue;
+
+        it.squash += (1 - it.squash) * Math.min(1, dt * 11);
+        it.surgeY *= Math.pow(0.06, dt); // 連れ落ちのグッと沈む動きが気持ちよく減衰
+        if (it.bumpCooldown > 0) it.bumpCooldown -= dt;
+
+        const targetX = getLaneX(l, laneCount, r, L) + Math.sin(state.time * 2.1 + r * 0.7 + l) * 8;
+        const baseTargetY = bottomAnchorY - r * stepY;
+        const targetY = Math.min(H - 36, baseTargetY + it.surgeY);
+
+        it.x += (targetX - it.x) * Math.min(1, dt * 7.5);
+        it.y += (targetY - it.y) * Math.min(1, dt * 8.5);
+        it.rot += it.vRot * dt;
+        it.vRot *= Math.pow(0.18, dt);
+        it.rot += (Math.sin(state.time * 1.8 + it.phase) * 0.14 - it.rot) * Math.min(1, dt * 3);
+      }
+    }
+
+    // 2. 新しく落とされて床へ向かう物・列の最後尾へ突っ込む物の更新
+    for (const it of state.falling) {
+      if (it.mode === 'aboveFloor') {
+        it.vy += 980 * dt;
+        it.y += it.vy * dt;
+        if (it.y >= FLOOR_Y) {
+          it.mode = 'plunging';
+          it.vy = Math.max(460, it.vy);
+          triggerFloorPass(it.x, it.type);
+        }
+      } else if (it.mode === 'plunging') {
+        it.lane = it.lane % laneCount;
+        const bucket = laneBuckets[it.lane];
+        const nInLane = bucket.length;
+        const availSpan = Math.max(120, bottomAnchorY - topLimitY);
+        const stepY = Math.min(62 * state.zoom, availSpan / Math.max(1, nInLane + 1));
+        const destX = getLaneX(it.lane, laneCount, nInLane, L);
+        const destY = nInLane === 0 ? bottomAnchorY : Math.max(topLimitY, bucket[nInLane - 1].y - stepY * 0.85);
+
+        it.x += (destX - it.x) * Math.min(1, dt * 9);
+        it.vy = Math.max(430, it.vy + 520 * dt);
+        it.y += it.vy * dt;
+        it.rot += it.vRot * dt;
+
+        // 列の一番上の物に追いついてドカンと衝突！→ 列全体の「連れ落ち連鎖」スタート！
+        if (it.y >= destY) {
+          it.y = destY;
+          it.mode = 'parade';
+          bucket.push(it);
+          startDominoChain(bucket, bucket.length - 1);
+        }
+      }
+    }
+
+    // 3. 手でドラッグ中のアイテムが他の落下物にぶつかった時の直接バンプ反応
+    if (state.drag && state.drag.mode === 'existing') {
+      const dIt = state.drag.item;
+      for (const other of state.falling) {
+        if (other === dIt || other.mode !== 'parade' || other.bumpCooldown > 0) continue;
+        const dist = Math.hypot(other.x - dIt.x, other.y - dIt.y);
+        const minDist = (other.type.r + dIt.type.r) * state.zoom * 0.9;
+        if (dist < minDist) {
+          other.bumpCooldown = 0.22;
+          other.squash = 1.32;
+          other.surgeY = 40;
+          dIt.squash = 1.25;
+          Sound.playBump(2, other.type.tone);
+          spawnChainEffect((other.x + dIt.x) * 0.5, (other.y + dIt.y) * 0.5, 2, other.type.color);
+        }
+      }
+    }
+
+    // 波紋＆パーティクル更新
+    for (let i = state.ripples.length - 1; i >= 0; i--) {
+      const rp = state.ripples[i];
+      rp.r += 175 * dt;
+      rp.alpha -= 1.9 * dt;
+      if (rp.alpha <= 0) state.ripples.splice(i, 1);
+    }
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const pt = state.particles[i];
+      pt.life -= dt;
+      if (pt.life <= 0) {
+        state.particles.splice(i, 1);
+        continue;
+      }
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+    }
+  }
+
+  // =========================================================
+  // 描画処理
+  // =========================================================
+  function drawBackgroundLayers(dt) {
+    const L = getLayout();
+    const startChunk = Math.floor((state.cameraY - 140) / LAYER_HEIGHT);
+    const endChunk = Math.floor((state.cameraY + H + 140) / LAYER_HEIGHT);
+
+    for (let ci = startChunk; ci <= endChunk; ci++) {
+      if (ci < 0) continue;
+      const chunk = getChunk(ci);
+      const layer = chunk.layer;
+      const topScreenY = ci * LAYER_HEIGHT - state.cameraY;
+
+      // 地層グラデーション背景
+      const grad = ctx.createLinearGradient(0, topScreenY, 0, topScreenY + LAYER_HEIGHT);
+      grad.addColorStop(0, layer.bgTop);
+      grad.addColorStop(1, layer.bgBot);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, topScreenY - 1, W, LAYER_HEIGHT + 2);
+
+      // 地層の明るい波形リボン模様
+      ctx.fillStyle = layer.stripe;
+      for (let s = 30; s < LAYER_HEIGHT; s += 145) {
+        const sy = topScreenY + s;
+        ctx.beginPath();
+        ctx.moveTo(0, sy);
+        ctx.quadraticCurveTo(W * 0.28, sy + 24, W * 0.56, sy - 14);
+        ctx.quadraticCurveTo(W * 0.82, sy - 30, W, sy + 10);
+        ctx.lineTo(W, sy + 48);
+        ctx.lineTo(0, sy + 48);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 層の境目のぷっくり地層ライン
+      ctx.strokeStyle = 'rgba(255,255,255,0.26)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, topScreenY);
+      ctx.lineTo(W, topScreenY);
+      ctx.stroke();
+
+      // 中央の落下トンネル（落ちる物の列がくっきり映える明るい縁取りシャフト）
+      ctx.fillStyle = 'rgba(18, 12, 34, 0.20)';
+      ctx.fillRect(L.shaftLeft, topScreenY, L.shaftW, LAYER_HEIGHT + 1);
+
+      // 蓄積豪華レベルに応じたシャフトのキラキラ装飾
+      const lux = Math.max(chunk.luxurySnap, state.luxuryLevel);
+      if (lux >= 2) {
+        for (let py = 60; py < LAYER_HEIGHT; py += 150) {
+          drawStar(L.shaftLeft + 6, topScreenY + py, 7, 4, 0.4, 'rgba(255, 224, 102, 0.65)');
+          drawStar(L.shaftRight - 6, topScreenY + py + 75, 7, 4, 0.4, 'rgba(255, 224, 102, 0.65)');
+        }
+      }
+      if (lux >= 4) {
+        for (let k = 0; k < 6; k++) {
+          const gx = L.shaftLeft + 24 + ((k * 97 + ci * 43) % Math.max(40, Math.floor(L.shaftW - 48)));
+          const gy = topScreenY + ((k * 103 + 40) % LAYER_HEIGHT);
+          drawStar(gx + Math.sin(state.time * 2.5 + k) * 10, gy, 6, 5, 0.45, 'rgba(255, 243, 191, 0.55)');
+        }
+      }
+
+      // 層のあちこちに置かれた大ぶりな飾り（10個以上）
+      for (const d of chunk.decors) {
+        const dy = topScreenY + d.yOffset;
+        if (dy < -70 || dy > H + 70) continue;
+        let dx;
+        if (d.side < 0) {
+          dx = L.leftZoneX + d.rx * L.leftZoneW;
+        } else if (d.side > 0) {
+          dx = L.rightZoneX + d.rx * L.rightZoneW;
+        } else {
+          dx = L.shaftLeft + d.rx * L.shaftW;
+        }
+        ctx.save();
+        if (d.side === 0) ctx.globalAlpha = 0.45;
+        drawDecor(d.kind, dx, dy, d.scale, d.rot, state.time, d.phase);
+        ctx.restore();
+      }
+
+      // 1層に4つあるかわいい生き物の部屋＆テラス描画
+      for (const rm of chunk.rooms) {
+        const ry = topScreenY + rm.yOffset;
+        if (ry < -140 || ry > H + 140) continue;
+        drawCreatureRoom(chunk, rm, ry, dt, L);
+      }
+    }
+
+    // 中央シャフトを上へ流れる心地よい風ライン（落下感の強調）
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 7; i++) {
+      const wx = L.shaftLeft + 18 + ((i * 53) % Math.max(30, Math.floor(L.shaftW - 36)));
+      const wy = FLOOR_Y + 20 + (((i * 137) - state.cameraY * 1.15) % (H - FLOOR_Y));
+      const normY = wy < FLOOR_Y ? wy + (H - FLOOR_Y) : wy;
+      ctx.beginPath();
+      ctx.moveTo(wx, normY);
+      ctx.lineTo(wx, normY + 28);
+      ctx.stroke();
+    }
+  }
+
+  function drawFallingColumnAndParticles() {
+    const laneCount = getLaneCount();
+    const laneBuckets = [[], [], []];
+    for (const it of state.falling) {
+      if (it.mode === 'parade') {
+        laneBuckets[it.lane % laneCount].push(it);
+      }
+    }
+
+    // 同じ列で一緒に落ち続けている物同士をつなぐ光のスリップストリーム帯（「列」を視覚化！）
+    for (let l = 0; l < laneCount; l++) {
+      const bucket = laneBuckets[l];
+      if (bucket.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 243, 191, 0.42)';
+        ctx.lineWidth = 12 * state.zoom;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let r = 0; r < bucket.length; r++) {
+          if (r === 0) ctx.moveTo(bucket[r].x, bucket[r].y);
+          else ctx.lineTo(bucket[r].x, bucket[r].y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 落ち続けている物たち本体を描画
+    for (const it of state.falling) {
+      const rad = it.type.r * state.zoom;
+
+      // 勢いよく追いつき落下中のアイテムには白い彗星テールを表示
+      if (it.mode === 'plunging') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(it.x - rad * 0.45, it.y - rad);
+        ctx.lineTo(it.x - rad * 0.45, it.y - rad - 38);
+        ctx.moveTo(it.x + rad * 0.45, it.y - rad);
+        ctx.lineTo(it.x + rad * 0.45, it.y - rad - 46);
+        ctx.stroke();
+      }
+
+      // やわらかい白い縁取りハロー（どの地層色の上でも物がくっきり見える！）
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.beginPath();
+      ctx.arc(it.x, it.y, rad * 1.08, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(it.x, it.y);
+      ctx.rotate(it.rot);
+      ctx.scale(it.squash, 2 - it.squash);
+      drawItemShape(it.type.id, rad, state.time);
+      ctx.restore();
+    }
+
+    // ドラッグ中の新規アイテム
+    if (state.drag && state.drag.mode === 'new') {
+      ctx.save();
+      ctx.translate(state.drag.x, state.drag.y);
+      ctx.scale(1.18, 1.18);
+      drawItemShape(state.drag.type.id, state.drag.type.r, state.time);
+      ctx.restore();
+    }
+
+    // 連鎖リング・星・音符パーティクル
+    for (const pt of state.particles) {
+      const ratio = Math.max(0, pt.life / pt.maxLife);
+      ctx.save();
+      ctx.globalAlpha = ratio;
+      if (pt.kind === 'ring') {
+        const curR = pt.size + (pt.maxSize - pt.size) * (1 - ratio);
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = 4.5 * ratio;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, curR, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'note') {
+        drawNoteIcon(pt.x, pt.y, pt.size, pt.color);
+      } else if (pt.kind === 'star') {
+        drawStar(pt.x, pt.y, pt.size, 5, 0.45, pt.color);
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size * ratio, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawTopRoomFloorAndShelf() {
+    // 上部のお部屋壁紙
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, FLOOR_Y);
+    wallGrad.addColorStop(0, '#fff9db');
+    wallGrad.addColorStop(1, '#ffe8cc');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, W, FLOOR_Y);
+
+    ctx.fillStyle = 'rgba(255, 180, 100, 0.15)';
+    for (let x = 0; x < W; x += 34) {
+      ctx.fillRect(x, 0, 14, FLOOR_Y);
+    }
+
+    // 物が突き抜けるとグニャッとしなる木の床
+    let floorWaveX = -999;
+    let floorWaveAmt = 0;
+    if (state.ripples.length > 0) {
+      const latest = state.ripples[state.ripples.length - 1];
+      floorWaveX = latest.x;
+      floorWaveAmt = latest.alpha * 16;
+    }
+
+    ctx.fillStyle = '#c97a40';
+    ctx.beginPath();
+    ctx.moveTo(0, FLOOR_Y - 12);
+    for (let x = 0; x <= W; x += 20) {
+      const dist = Math.abs(x - floorWaveX);
+      const dip = dist < 115 ? Math.cos((dist / 115) * (Math.PI * 0.5)) * floorWaveAmt : 0;
+      ctx.lineTo(x, FLOOR_Y - 12 + dip);
+    }
+    for (let x = W; x >= 0; x -= 20) {
+      const dist = Math.abs(x - floorWaveX);
+      const dip = dist < 115 ? Math.cos((dist / 115) * (Math.PI * 0.5)) * floorWaveAmt : 0;
+      ctx.lineTo(x, FLOOR_Y + 7 + dip);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // 赤いふかふかラグ
+    ctx.fillStyle = '#ff6b6b';
+    roundRect(78, FLOOR_Y - 15, W - 156, 9, 4.5);
+    ctx.fill();
+    ctx.fillStyle = '#ffe066';
+    roundRect(88, FLOOR_Y - 12, W - 176, 3.5, 2);
+    ctx.fill();
+
+    // 床を突き抜けた波紋リング
+    for (const rp of state.ripples) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, rp.alpha);
+      ctx.strokeStyle = rp.color;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.34, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#fff9db';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y + 4, rp.r * 0.65, rp.r * 0.22, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 棚に並ぶ7つの落とせる物
+    for (let i = 0; i < state.shelf.length; i++) {
+      const slot = state.shelf[i];
+      const pos = getShelfSlotPos(i);
+      const hoverY = Math.sin(state.time * 2.6 + slot.wobble) * 3.5;
+
+      ctx.fillStyle = 'rgba(180, 110, 60, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(pos.x, FLOOR_Y - 17, 26, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (!state.collectedSet.has(slot.type.id)) {
+        drawStar(pos.x + 23, pos.y - 22 + hoverY, 7 + Math.sin(state.time * 5 + i) * 1.5, 4, 0.4, '#f59f00');
+      }
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y + hoverY);
+      ctx.scale(slot.pop, slot.pop);
+      drawItemShape(slot.type.id, Math.min(30, slot.type.r * 0.88), state.time);
+      ctx.restore();
+    }
+
+    // 棚シャッフル丸ボタン（文字なし）
+    const sb = getShuffleBtnPos();
+    ctx.save();
+    ctx.translate(sb.x, sb.y);
+    ctx.fillStyle = '#ffd43b';
+    ctx.strokeStyle = '#f08c00';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, sb.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.rotate(state.shuffleAnim * Math.PI * 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0.4, Math.PI * 1.75);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(8, -9); ctx.lineTo(14, -1); ctx.lineTo(4, -1); ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 音オン／オフボタン（文字なし）
+    const mb = getMuteBtnPos();
+    ctx.save();
+    ctx.translate(mb.x, mb.y);
+    ctx.fillStyle = Sound.muted ? '#adb5bd' : '#74c0fc';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, mb.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    drawNoteIcon(0, 1, 14, '#ffffff');
+    if (Sound.muted) {
+      ctx.strokeStyle = '#fa5252';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-10, -10); ctx.lineTo(10, 10);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 細く明るい左右のコレクションリボン（暗い空枠なし・大きな絵で蓄積）
+  // =========================================================
+  function drawBrightCollectionRibbons() {
+    const L = getLayout();
+    const topY = FLOOR_Y + 12;
+
+    // --- 1. 左リボン：落とした物のコレクション（集めた分だけ明るい帯が伸びて大きな絵が並ぶ！） ---
+    const colCount = state.collectedList.length;
+    const lastLeftPos = getLeftCollectionSlotPos(Math.max(0, colCount - 1));
+    const showNextStar = colCount < ITEM_TYPES.length;
+    const leftRibbonH = Math.min(
+      H - topY - 10,
+      Math.max(76, (lastLeftPos.y - topY) + (showNextStar ? 54 : 32))
+    );
+
+    const allItemsDone = colCount >= ITEM_TYPES.length;
+    ctx.fillStyle = 'rgba(255, 251, 238, 0.90)';
+    ctx.strokeStyle = allItemsDone ? '#fab005' : '#ffd43b';
+    ctx.lineWidth = 3.5;
+    roundRect(L.leftStripX, topY, L.stripW, leftRibbonH, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    for (let i = 0; i < colCount; i++) {
+      const entry = state.collectedList[i];
+      if (!entry.ready) continue;
+      const pos = getLeftCollectionSlotPos(i);
+
+      // 明るいパステル丸座布団
+      ctx.fillStyle = '#fff3bf';
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, pos.r + 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.scale(entry.pop, entry.pop);
+      drawItemShape(entry.type.id, pos.r, state.time);
+      ctx.restore();
+    }
+
+    // 空の暗い丸の列は出さず、「次に入る場所」に小さなきらきら星だけ1つ灯す
+    if (showNextStar) {
+      const nextY = colCount === 0 ? topY + 38 : Math.min(topY + leftRibbonH - 22, lastLeftPos.y + 38);
+      drawStar(
+        L.leftStripX + L.stripW * 0.5,
+        nextY,
+        7 + Math.sin(state.time * 4) * 1.5,
+        4,
+        0.4,
+        '#fcc419'
+      );
+    }
+
+    // --- 2. 右リボン：通り過ぎた地層の大きなぷっくり生き物シール帳 ---
+    const stCount = state.stickers.length;
+    const lastRightPos = getRightStickerSlotPos(Math.max(0, Math.min(LAYERS.length - 1, stCount)));
+    const rightRibbonH = Math.min(
+      H - topY - 10,
+      Math.max(88, (lastRightPos.y - topY) + 36)
+    );
+
+    const allStickersDone = stCount >= LAYERS.length;
+    ctx.fillStyle = 'rgba(255, 251, 238, 0.90)';
+    ctx.strokeStyle = allStickersDone ? '#fab005' : '#74c0fc';
+    ctx.lineWidth = 3.5;
+    roundRect(L.rightStripX, topY, L.stripW, rightRibbonH, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    for (let i = 0; i < stCount; i++) {
+      const st = state.stickers[i];
+      if (!st.ready) continue;
+      const pos = getRightStickerSlotPos(i);
+      drawLayerStickerBadge(pos.x, pos.y, pos.r, st.layer, st.pop, st.gold, st.laps);
+    }
+
+    // 次に貼られる1枠だけ明るいパステル点線リングを表示
+    if (stCount < LAYERS.length) {
+      const nextPos = getRightStickerSlotPos(stCount);
+      ctx.strokeStyle = 'rgba(116, 192, 252, 0.65)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(nextPos.x, nextPos.y, nextPos.r - 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 飛んでいる途中のコレクション絵＆シール描画
+    for (const fc of state.flyingCollects) {
+      const p = Math.min(1, fc.t);
+      const ease = 1 - Math.pow(1 - p, 3);
+      const x = fc.startX + (fc.destX - fc.startX) * ease;
+      const y = fc.startY + (fc.destY - fc.startY) * ease - Math.sin(p * Math.PI) * 65;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1.15, 1.15);
+      drawItemShape(fc.type.id, 20, state.time);
+      ctx.restore();
+    }
+
+    for (const fs of state.flyingStickers) {
+      const p = Math.min(1, fs.t);
+      const ease = 1 - Math.pow(1 - p, 3);
+      const x = fs.startX + (fs.destX - fs.startX) * ease;
+      const y = fs.startY + (fs.destY - fs.startY) * ease - Math.sin(p * Math.PI) * 80;
+      drawLayerStickerBadge(x, y, 25, fs.layer, 1 + Math.sin(p * Math.PI) * 0.25, fs.gold, 1);
+    }
+  }
+
+  // 層の生き物の顔が大きく描かれたぷっくりシール
+  function drawLayerStickerBadge(x, y, r, layer, scalePop, isGold, laps) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scalePop, scalePop);
+
+    // 白または金色のぷっくりシール台紙フチ
+    ctx.fillStyle = isGold ? '#ffd43b' : '#ffffff';
+    ctx.strokeStyle = isGold ? '#f08c00' : 'rgba(0,0,0,0.12)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 層カラーの丸背景
+    ctx.fillStyle = layer.badgeBg;
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // シールの中にその層の代表生き物を大きくかわいく描画！
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 3, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.translate(0, 4);
+    ctx.scale(0.76, 0.76);
+    drawCuteCreature(layer.creatures[0], false, 0, 0, 0, state.time, 0);
+    ctx.restore();
+
+    // つやつやハイライト
+    ctx.fillStyle = 'rgba(255,255,255,0.34)';
+    ctx.beginPath();
+    ctx.ellipse(-6, -r * 0.52, 7, 3.2, -0.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (laps >= 2 || isGold) {
+      drawStar(r * 0.66, -r * 0.66, 7.5, 5, 0.45, '#ffe066');
+    }
+    ctx.restore();
+  }
+
+  // 初回のみ棚をやさしく指差すおててアニメーション（文字なし）
+  function drawGentleHandHint() {
+    if (state.falling.length >= 6 || state.drag) return;
+    const pos = getShelfSlotPos(4);
+    const cycle = (state.time * 0.9) % 1;
+    const hy = pos.y + 8 + cycle * 76;
+    const alpha = Math.sin(cycle * Math.PI) * 0.85;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(pos.x + 8, hy);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#495057';
+    ctx.lineWidth = 2.5;
+    roundRect(-10, 0, 22, 22, 9);
+    ctx.fill();
+    ctx.stroke();
+    roundRect(-6, -14, 9, 18, 4.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // アニメーションループ
+  // =========================================================
+  let lastTime = performance.now();
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+
+    update(dt);
+
+    ctx.clearRect(0, 0, W, H);
+    drawBackgroundLayers(dt);
+    drawFallingColumnAndParticles();
+    drawTopRoomFloorAndShelf();
+    drawBrightCollectionRibbons();
+    drawGentleHandHint();
+
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
