@@ -1,0 +1,2771 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>うるさい おと を びんづめ に する</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #141736;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // Logical coordinate system fitted for iPad Pro 2020 landscape
+  const LW = 1280;
+  const LH = 900;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    canvas.width = Math.floor(vw * dpr);
+    canvas.height = Math.floor(vh * dpr);
+    viewScale = Math.min(vw / LW, vh / LH);
+    viewOffsetX = (vw - LW * viewScale) * 0.5;
+    viewOffsetY = (vh - LH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  // ==================== WEB AUDIO SYNTHESIZER ====================
+  let audioCtx = null;
+  let masterGain = null;
+  let soundEnabled = true;
+
+  function ensureAudio() {
+    if (!soundEnabled) return null;
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+        const comp = audioCtx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.ratio.value = 6;
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = 0.48;
+        masterGain.connect(comp);
+        comp.connect(audioCtx.destination);
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    } catch (e) {
+      return null;
+    }
+    return audioCtx;
+  }
+
+  function playNoiseBurst(dur, freq, q, vol, delay = 0) {
+    const ac = ensureAudio();
+    if (!ac || !soundEnabled) return;
+    try {
+      const now = ac.currentTime + delay;
+      const len = Math.max(1, Math.floor(ac.sampleRate * dur));
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      const filt = ac.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(freq, now);
+      filt.Q.value = q;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol, now + dur * 0.25);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      src.connect(filt);
+      filt.connect(g);
+      g.connect(masterGain);
+      src.start(now);
+      src.stop(now + dur + 0.02);
+    } catch (e) {}
+  }
+
+  function playTone(type, f1, f2, dur, vol, delay = 0) {
+    const ac = ensureAudio();
+    if (!ac || !soundEnabled) return;
+    try {
+      const now = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(30, f1), now);
+      if (f2 !== f1) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, f2), now + dur);
+      }
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol, now + Math.min(0.03, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch (e) {}
+  }
+
+  function playEmitterSound(typeId, volScale = 1.0, delay = 0) {
+    const v = 0.22 * volScale;
+    switch (typeId) {
+      case 0: // Snore
+        playTone('sawtooth', 115, 78, 0.42, v * 0.7, delay);
+        playNoiseBurst(0.38, 350, 2.5, v * 0.5, delay + 0.04);
+        break;
+      case 1: // Alarm clock
+        for (let i = 0; i < 4; i++) {
+          playTone('square', i % 2 ? 1180 : 920, i % 2 ? 1180 : 920, 0.06, v * 0.65, delay + i * 0.065);
+        }
+        break;
+      case 2: // Boiling kettle
+        playNoiseBurst(0.36, 1750, 7, v * 0.55, delay);
+        playTone('sine', 660, 890, 0.28, v * 0.45, delay + 0.05);
+        break;
+      case 3: // Water drop
+        playTone('sine', 520, 1480, 0.11, v * 0.9, delay);
+        break;
+      case 4: // Wall clock
+        playTone('triangle', 760, 420, 0.055, v * 0.85, delay);
+        playTone('triangle', 580, 320, 0.055, v * 0.7, delay + 0.14);
+        break;
+      case 5: // Fridge
+        playTone('sine', 105, 112, 0.35, v * 0.8, delay);
+        playTone('triangle', 210, 202, 0.32, v * 0.35, delay);
+        break;
+      case 6: // Cat
+        playTone('triangle', 390, 560, 0.18, v * 0.7, delay);
+        playTone('triangle', 560, 350, 0.22, v * 0.65, delay + 0.16);
+        break;
+      case 7: // Radio
+        playTone('square', 523, 523, 0.08, v * 0.5, delay);
+        playTone('square', 659, 659, 0.08, v * 0.5, delay + 0.08);
+        playTone('square', 784, 880, 0.11, v * 0.5, delay + 0.16);
+        break;
+      case 8: // Frog
+        playTone('sawtooth', 175, 370, 0.09, v * 0.65, delay);
+        playTone('sawtooth', 185, 410, 0.1, v * 0.65, delay + 0.13);
+        break;
+      case 9: // Toy robot
+        playTone('sawtooth', 260, 520, 0.12, v * 0.55, delay);
+        playTone('square', 480, 240, 0.12, v * 0.5, delay + 0.12);
+        break;
+      case 10: // Electric fan
+        playNoiseBurst(0.35, 520, 1.8, v * 0.55, delay);
+        playTone('sine', 190, 225, 0.3, v * 0.4, delay);
+        break;
+      case 11: // Telephone
+        for (let i = 0; i < 3; i++) {
+          playTone('triangle', 680, 860, 0.07, v * 0.75, delay + i * 0.085);
+        }
+        break;
+    }
+  }
+
+  function playStuffSound(fillRatio) {
+    const base = 300 + fillRatio * 420;
+    playTone('sine', base * 0.78, base * 1.55, 0.18, 0.32, 0);
+    playTone('triangle', base * 1.25, base * 0.95, 0.14, 0.22, 0.06);
+  }
+
+  function playCorkSealSound() {
+    playTone('triangle', 480, 220, 0.14, 0.32, 0);
+    playTone('sine', 260, 420, 0.25, 0.28, 0.12);
+  }
+
+  function playResonanceSound() {
+    playTone('sine', 660, 990, 0.14, 0.14, 0);
+    playTone('sine', 880, 1320, 0.16, 0.12, 0.07);
+  }
+
+  function playCorkPopAndChorus(layers, level) {
+    // Big juicy Cork POP!
+    playTone('sine', 180, 1180, 0.16, 0.52, 0);
+    playTone('triangle', 320, 1420, 0.13, 0.38, 0.02);
+    playNoiseBurst(0.18, 1350, 1.4, 0.44, 0);
+
+    // Weird Grand Chorus mixing all bottled sound types + festive fanfare!
+    const chord = [261.6, 329.6, 392.0, 523.3, 659.3, 784.0, 1046.5];
+    layers.forEach((lay, idx) => {
+      const t = 0.14 + idx * 0.18;
+      playEmitterSound(lay.typeId, 1.0, t);
+      const note = chord[(idx + lay.typeId) % chord.length];
+      playTone('triangle', note, note * 1.04, 0.65, 0.22, t + 0.03);
+      playTone('sine', note * 1.5, note * 1.52, 0.45, 0.14, t + 0.06);
+    });
+
+    // Grand vibrating finale chord
+    const finStart = 0.22 + layers.length * 0.18;
+    const dur = 1.25 + Math.min(0.8, level * 0.2);
+    [261.6, 329.6, 392.0, 523.3, 659.3].forEach((f, i) => {
+      playTone(i % 2 ? 'triangle' : 'sine', f, f * 1.01, dur, 0.18, finStart + i * 0.05);
+    });
+  }
+
+  function playCollectionSparkle(idx) {
+    const notes = [523.25, 587.33, 659.25, 698.46, 783.99, 880.0, 987.77, 1046.5];
+    const f = notes[idx % notes.length];
+    playTone('sine', f, f * 1.5, 0.2, 0.25, 0);
+  }
+
+  function playStageChime(stageIdx) {
+    const base = [392, 440, 523.25, 659.25][stageIdx % 4];
+    playTone('sine', base, base * 1.25, 0.28, 0.16, 0);
+  }
+
+  // ==================== TIME STAGES (FAST 40s CYCLE FOR SHORT PLAYS!) ====================
+  // Fix 3: 10 seconds per stage (40s full cycle) so kids experience Early Night -> Deep Night -> Midnight -> Near Dawn quickly!
+  const CYCLE_SECONDS = 40; // 10s per stage!
+  const STAGES = [
+    {
+      skyTop: [34, 46, 112],
+      skyBot: [78, 96, 178],
+      roomTint: 'rgba(24, 30, 78, 0.12)',
+      spawnInterval: 1.35,
+      maxStageAllowed: 0,
+      badgeColor: '#74c0fc'
+    },
+    {
+      skyTop: [18, 24, 72],
+      skyBot: [46, 62, 134],
+      roomTint: 'rgba(12, 18, 56, 0.20)',
+      spawnInterval: 1.02,
+      maxStageAllowed: 1,
+      badgeColor: '#9775fa'
+    },
+    {
+      skyTop: [22, 10, 54],
+      skyBot: [74, 36, 126],
+      roomTint: 'rgba(28, 12, 62, 0.22)',
+      spawnInterval: 0.78,
+      maxStageAllowed: 2,
+      badgeColor: '#ffd43b'
+    },
+    {
+      skyTop: [68, 46, 122],
+      skyBot: [246, 134, 118],
+      roomTint: 'rgba(110, 54, 76, 0.12)',
+      spawnInterval: 0.58,
+      maxStageAllowed: 3,
+      badgeColor: '#ff8787'
+    }
+  ];
+
+  // ==================== 18 FURNITURE & DECORATIONS ====================
+  const FURNITURE = [
+    { id: 0, key: 'bed', x: 195, y: 575, color: '#ff6b6b' },
+    { id: 1, key: 'window', x: 620, y: 318, color: '#4dabf7' },
+    { id: 2, key: 'paintingMoon', x: 145, y: 225, color: '#ffd43b' },
+    { id: 3, key: 'paintingFlower', x: 315, y: 250, color: '#f783ac' },
+    { id: 4, key: 'bookshelf', x: 865, y: 470, color: '#d08c60' },
+    { id: 5, key: 'plant', x: 452, y: 555, color: '#38d9a9' },
+    { id: 6, key: 'ceilingLamp', x: 620, y: 120, color: '#ffe066' },
+    { id: 7, key: 'rug', x: 625, y: 690, color: '#b197fc' },
+    { id: 8, key: 'cushionStar', x: 388, y: 660, color: '#fcc419' },
+    { id: 9, key: 'cushionRound', x: 452, y: 682, color: '#ff85a1' },
+    { id: 10, key: 'sideTable', x: 392, y: 565, color: '#e6ccb2' },
+    { id: 11, key: 'kitchenCounter', x: 1130, y: 550, color: '#4ecdc4' },
+    { id: 12, key: 'wallPoster', x: 1035, y: 235, color: '#748ffc' },
+    { id: 13, key: 'teacup', x: 830, y: 370, color: '#ff7aa2' },
+    { id: 14, key: 'teddyBear', x: 92, y: 668, color: '#e09f5a' },
+    { id: 15, key: 'toyBlocks', x: 748, y: 678, color: '#ff922b' },
+    { id: 16, key: 'flowerVase', x: 895, y: 314, color: '#ff595e' },
+    { id: 17, key: 'slippers', x: 245, y: 690, color: '#4cc9f0' }
+  ].map(f => ({
+    ...f,
+    collected: false,
+    shakeBoost: 0,
+    tapBounce: 0,
+    plaquePop: 0
+  }));
+
+  // ==================== 12 SOUND EMITTERS ====================
+  const EMITTERS = [
+    { id: 0, key: 'snore', x: 132, y: 512, minStage: 0, shape: 'fluffy', color: '#e56bff', accent: '#ffd6ff' },
+    { id: 1, key: 'alarm', x: 392, y: 500, minStage: 3, shape: 'spiky', color: '#ff4757', accent: '#ffeaa7' },
+    { id: 2, key: 'kettle', x: 1068, y: 462, minStage: 2, shape: 'fluffy', color: '#00d2d3', accent: '#e0fbfc' },
+    { id: 3, key: 'faucet', x: 1188, y: 456, minStage: 0, shape: 'droplet', color: '#1e90ff', accent: '#c7f2ff' },
+    { id: 4, key: 'wallClock', x: 440, y: 275, minStage: 0, shape: 'zigzag', color: '#ffa502', accent: '#fff5cc' },
+    { id: 5, key: 'fridge', x: 974, y: 495, minStage: 0, shape: 'zigzag', color: '#2ed573', accent: '#c8fadc' },
+    { id: 6, key: 'cat', x: 575, y: 676, minStage: 0, shape: 'fluffy', color: '#a3e635', accent: '#f1fccf' },
+    { id: 7, key: 'radio', x: 878, y: 445, minStage: 1, shape: 'zigzag', color: '#ff5e7e', accent: '#ffd4de' },
+    { id: 8, key: 'frog', x: 545, y: 438, minStage: 1, shape: 'droplet', color: '#10ac84', accent: '#99f7df' },
+    { id: 9, key: 'robot', x: 682, y: 684, minStage: 2, shape: 'spiky', color: '#ff7f50', accent: '#ffe0cc' },
+    { id: 10, key: 'fan', x: 814, y: 622, minStage: 1, shape: 'fluffy', color: '#48dbfb', accent: '#daf7ff' },
+    { id: 11, key: 'phone', x: 1125, y: 676, minStage: 3, shape: 'spiky', color: '#d946ef', accent: '#fae8ff' }
+  ].map(e => ({
+    ...e,
+    pulse: 0,
+    lastResonance: -10
+  }));
+
+  // ==================== 4 COMPACT, BRIGHT, OPEN-MOUTH GLASS BOTTLES ====================
+  // Fix 1 & Missing Layer:
+  // - Compact bottom shelf (y: 785..900 -> ~12% height instead of 20% dark void!)
+  // - Bright sparkling glass, cork REMOVED resting beside the bottle, glowing animated halo ring on open mouth!
+  // - Fast initial capacity (3 layers!) so colorful layers stack visibly and burst into Grand Chorus rapidly, then grow (3 -> 4 -> 5 -> 6)!
+  const BOTTLES = [
+    { id: 0, x: 230, baseY: 872, rimColor: '#ffd166', glassTint: '#fff3bf', style: 'round' },
+    { id: 1, x: 500, baseY: 872, rimColor: '#ff7597', glassTint: '#ffdde6', style: 'wide' },
+    { id: 2, x: 770, baseY: 872, rimColor: '#4cc9f0', glassTint: '#d8f6ff', style: 'tall' },
+    { id: 3, x: 1040, baseY: 872, rimColor: '#c77dff', glassTint: '#f1deff', style: 'round' }
+  ].map(b => ({
+    ...b,
+    level: 0,
+    scale: 1.0,
+    targetScale: 1.0,
+    capacity: 3, // Starts at 3 so kids immediately see big bold color bands & quick explosion!
+    layers: [],
+    layerSpring: [], // Per-layer juicy bounce animation
+    wobble: 0,
+    mouthHover: 0,
+    burstState: 'idle', // 'idle' (open mouth, cork on table) | 'primed' (cork slams in & bottle swells!) | 'popped' (cork rockets off + chorus fountain!)
+    burstTimer: 0,
+    corkX: b.x + 62,
+    corkY: b.baseY - 12,
+    corkVX: 0,
+    corkVY: 0,
+    corkRot: 0.32,
+    glowEnergy: 0
+  }));
+
+  // ==================== DYNAMIC ENTITIES ====================
+  const blobs = [];
+  const resonanceLinks = [];
+  const particles = [];
+  const chorusFountains = [];
+  const flyingCollectionStars = [];
+  const stars = Array.from({ length: 44 }, (_, i) => ({
+    x: 495 + ((i * 59) % 250),
+    y: 185 + ((i * 41) % 245),
+    r: 1.3 + (i % 3) * 0.9,
+    phase: i * 0.7
+  }));
+
+  let worldTime = 0;
+  let lastStageIdx = 0;
+  let stageBannerPop = 1.0;
+  let spawnTimer = 0;
+  let houseShakeTimer = 0;
+  let houseShakeIntensity = 0;
+  let chorusFlashAlpha = 0;
+  let chorusWaves = [];
+  let activeDraggedCount = 0;
+
+  // Sleeping person autonomous animation state
+  const sleeper = {
+    breathPhase: 0,
+    postureTimer: 4.0,
+    shiftBlend: 0,
+    targetPosture: 0,
+    mouthPhase: 0
+  };
+
+  // Multi-touch pointer map: pointerId -> blob
+  const activeDrags = new Map();
+
+  // ==================== HELPERS ====================
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function lerpColor(c1, c2, t) {
+    const r = Math.round(lerp(c1[0], c2[0], t));
+    const g = Math.round(lerp(c1[1], c2[1], t));
+    const b = Math.round(lerp(c1[2], c2[2], t));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function getCurrentStageInfo() {
+    const cyclePos = (worldTime % CYCLE_SECONDS) / CYCLE_SECONDS; // 0..1
+    const exactStage = cyclePos * 4;
+    const stageIdx = Math.floor(exactStage) % 4;
+    const nextIdx = (stageIdx + 1) % 4;
+    const localT = exactStage - Math.floor(exactStage);
+    const blend = localT > 0.72 ? (localT - 0.72) / 0.28 : 0;
+    return { stageIdx, nextIdx, blend, localT, cyclePos };
+  }
+
+  // Compact, adorable wide-mouthed bottles so bottom band is cozy & open mouth is unmistakable
+  function getBottleMetrics(b) {
+    const fillRatio = Math.min(1.25, b.layers.length / b.capacity);
+    const primedSwell = b.burstState === 'primed'
+      ? 0.24 * (1 - b.burstTimer / 0.75) + Math.sin(worldTime * 45) * 0.06
+      : 0;
+    const bulge = 1 + fillRatio * 0.26 + primedSwell + Math.sin(worldTime * 8 + b.id) * (fillRatio * 0.035);
+    const w = 82 * b.scale * bulge;
+    const h = 88 * b.scale * (1 + fillRatio * 0.1 + primedSwell * 0.5);
+    const neckW = 48 * b.scale * (1 + b.mouthHover * 0.14);
+    const neckH = 16 * b.scale;
+    const topY = b.baseY - h - neckH;
+    return { w, h, neckW, neckH, topY, fillRatio, bulge };
+  }
+
+  function getCollectionSlotCenter(index) {
+    const startX = 46;
+    const step = 64.5;
+    return { x: startX + index * step, y: 31 };
+  }
+
+  // ==================== SPAWNING & RESONANCE CHAIN ====================
+  const MAX_BLOBS = 28;
+  const MIN_LIVELY_BLOBS = 17;
+
+  function spawnBlobFromEmitter(emitter, isResonance = false) {
+    if (blobs.length >= MAX_BLOBS) {
+      const idx = blobs.findIndex(bl => !bl.isDragged && !bl.stuffingBottle);
+      if (idx !== -1) {
+        const old = blobs[idx];
+        spawnSparkles(old.x, old.y, old.color, 6);
+        blobs.splice(idx, 1);
+      } else {
+        return null;
+      }
+    }
+
+    emitter.pulse = 1.0;
+    if (!isResonance || Math.random() < 0.65) {
+      playEmitterSound(emitter.id, isResonance ? 0.65 : 0.85);
+    }
+
+    const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.5;
+    const speed = 44 + Math.random() * 38;
+    const blob = {
+      uid: Math.random().toString(36).slice(2),
+      typeId: emitter.id,
+      shape: emitter.shape,
+      color: emitter.color,
+      accent: emitter.accent,
+      x: emitter.x + (Math.random() - 0.5) * 20,
+      y: emitter.y - 16,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 20,
+      radius: 26 + Math.random() * 6,
+      scale: 0.1,
+      wobblePhase: Math.random() * Math.PI * 2,
+      age: 0,
+      resonanceHalo: isResonance ? 1.0 : 0,
+      isDragged: false,
+      pointerId: null,
+      stuffingBottle: null,
+      stuffProgress: 0
+    };
+    blobs.push(blob);
+
+    if (!isResonance) {
+      triggerResonanceFrom(emitter, 1);
+    }
+    return blob;
+  }
+
+  function triggerResonanceFrom(sourceEmitter, depth) {
+    if (depth > 2) return;
+    const { stageIdx } = getCurrentStageInfo();
+    const candidates = EMITTERS.filter(other => {
+      if (other.id === sourceEmitter.id) return false;
+      if (worldTime - other.lastResonance < 2.4) return false;
+      if (other.minStage > stageIdx + 1) return false;
+      const d = Math.hypot(other.x - sourceEmitter.x, other.y - sourceEmitter.y);
+      return d < 295;
+    });
+    if (candidates.length === 0) return;
+
+    const chance = 0.55 + stageIdx * 0.1;
+    if (Math.random() > chance) return;
+
+    const target = candidates[Math.floor(Math.random() * candidates.length)];
+    target.lastResonance = worldTime;
+    sourceEmitter.lastResonance = worldTime;
+
+    resonanceLinks.push({
+      x1: sourceEmitter.x,
+      y1: sourceEmitter.y,
+      x2: target.x,
+      y2: target.y,
+      color1: sourceEmitter.color,
+      color2: target.color,
+      progress: 0,
+      targetEmitter: target,
+      spawned: false,
+      depth
+    });
+    playResonanceSound();
+  }
+
+  function spawnSparkles(x, y, color, count = 10, speedMul = 1) {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const sp = (45 + Math.random() * 95) * speedMul;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 24,
+        r: 3.5 + Math.random() * 5.5,
+        color,
+        life: 1.0,
+        decay: 1.15 + Math.random() * 0.75,
+        kind: i % 2 === 0 ? 'note' : 'star'
+      });
+    }
+  }
+
+  // Seed initial 16 lively blobs so room is immediately bustling
+  function seedInitialBlobs() {
+    for (let i = 0; i < 16; i++) {
+      const em = EMITTERS[i % 8];
+      const b = spawnBlobFromEmitter(em, true);
+      if (b) {
+        b.x = 120 + Math.random() * 1040;
+        b.y = 175 + Math.random() * 480;
+        b.scale = 1;
+      }
+    }
+  }
+  seedInitialBlobs();
+
+  // ==================== STUFFING, LAYER ACCUMULATION & GRAND CHORUS ====================
+  function beginStuffingBlob(blob, bottle) {
+    blob.isDragged = false;
+    blob.pointerId = null;
+    blob.stuffingBottle = bottle;
+    blob.stuffProgress = 0;
+    bottle.wobble = 1.1;
+    bottle.mouthHover = 1.0;
+    playStuffSound((bottle.layers.length + 1) / bottle.capacity);
+  }
+
+  function completeStuffingBlob(blob, bottle) {
+    bottle.layers.push({
+      typeId: blob.typeId,
+      color: blob.color,
+      accent: blob.accent,
+      shape: blob.shape,
+      seed: Math.random() * 10,
+      appearBounce: 1.0
+    });
+    bottle.wobble = 1.35;
+    bottle.glowEnergy = 1.0;
+    const m = getBottleMetrics(bottle);
+    spawnSparkles(bottle.x, m.topY + 6, blob.color, 14, 1.1);
+
+    // Reached capacity! Cork hops onto the bottle, seals it tight, bottle swells to bursting!
+    if (bottle.layers.length >= bottle.capacity && bottle.burstState === 'idle') {
+      bottle.burstState = 'primed';
+      bottle.burstTimer = 0.75; // Dramatic cork-seal & pressure build-up before big POP!
+      playCorkSealSound();
+    }
+  }
+
+  function triggerBottleExplosion(bottle) {
+    const m = getBottleMetrics(bottle);
+    bottle.burstState = 'popped';
+    bottle.burstTimer = 2.6;
+    bottle.corkX = bottle.x;
+    bottle.corkY = m.topY - 6;
+    bottle.corkVX = (Math.random() - 0.5) * 260;
+    bottle.corkVY = -860 - bottle.level * 70;
+    bottle.corkRot = 0;
+
+    chorusFlashAlpha = 0.45;
+    playCorkPopAndChorus(bottle.layers, bottle.level);
+
+    // Spectacular geyser fountain of colorful singing sound notes shooting out of the open bottle!
+    bottle.layers.forEach((lay, i) => {
+      chorusWaves.push({
+        x: bottle.x,
+        y: m.topY,
+        r: 18,
+        maxR: 1100 + i * 90,
+        color: lay.color,
+        alpha: 1.0,
+        delay: i * 0.1
+      });
+
+      for (let k = 0; k < 7; k++) {
+        const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.15;
+        const spd = 280 + Math.random() * 380;
+        chorusFountains.push({
+          x: bottle.x + (Math.random() - 0.5) * 24,
+          y: m.topY + 10,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          r: 13 + Math.random() * 9,
+          color: lay.color,
+          accent: lay.accent,
+          shape: lay.shape,
+          phase: Math.random() * 6,
+          life: 1.0,
+          delay: i * 0.09 + k * 0.03
+        });
+      }
+      spawnSparkles(bottle.x, m.topY, lay.color, 14, 2.1);
+    });
+
+    // Vibrate the entire house and all 18 furniture items strongly!
+    houseShakeTimer = 2.6;
+    houseShakeIntensity = 1.25 + bottle.level * 0.25;
+
+    FURNITURE.forEach(f => {
+      f.shakeBoost = 1.2 + Math.random() * 0.5;
+    });
+    EMITTERS.forEach(e => {
+      e.pulse = 1.3;
+    });
+    sleeper.targetPosture = (sleeper.targetPosture + 1) % 3;
+
+    // Register 4-6 shaken objects into the Top Collection Shelf per explosion so short plays fill up bright illustrations fast!
+    const uncollected = FURNITURE.filter(f => !f.collected);
+    const unlockCount = Math.min(uncollected.length, 4 + Math.min(3, bottle.level));
+    for (let i = uncollected.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = uncollected[i];
+      uncollected[i] = uncollected[j];
+      uncollected[j] = tmp;
+    }
+    const targets = unlockCount > 0
+      ? uncollected.slice(0, unlockCount)
+      : FURNITURE.slice().sort(() => Math.random() - 0.5).slice(0, 5);
+
+    targets.forEach((furn, idx) => {
+      const slotPos = getCollectionSlotCenter(furn.id);
+      flyingCollectionStars.push({
+        furn,
+        startX: furn.x,
+        startY: furn.y,
+        x: furn.x,
+        y: furn.y,
+        targetX: slotPos.x,
+        targetY: slotPos.y,
+        t: -idx * 0.12,
+        color: furn.color
+      });
+    });
+  }
+
+  function finishBottleExplosion(bottle) {
+    // Accumulation (蓄積): Bottle grows visibly larger & holds one more layer!
+    bottle.layers = [];
+    bottle.burstState = 'idle';
+    bottle.level = Math.min(4, bottle.level + 1);
+    const scales = [1.0, 1.12, 1.23, 1.33, 1.42];
+    const caps = [3, 4, 5, 6, 7];
+    bottle.targetScale = scales[bottle.level];
+    bottle.capacity = caps[bottle.level];
+    bottle.wobble = 1.1;
+    // Reset removed cork resting beside the bottle
+    bottle.corkX = bottle.x + 56 * bottle.targetScale;
+    bottle.corkY = bottle.baseY - 11;
+    bottle.corkRot = 0.34;
+    spawnSparkles(bottle.x, bottle.baseY - 55, '#ffe066', 18, 1.3);
+    playTone('sine', 440, 880, 0.25, 0.22, 0);
+  }
+
+  // ==================== INPUT (MULTI-TOUCH TAP & DRAG) ====================
+  function toLogicalCoords(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    ensureAudio();
+    const p = toLogicalCoords(e.clientX, e.clientY);
+
+    // Sound toggle icon top-right
+    if (Math.hypot(p.x - 1236, p.y - 31) < 30) {
+      soundEnabled = !soundEnabled;
+      if (soundEnabled) {
+        ensureAudio();
+        playTone('sine', 523, 784, 0.15, 0.2);
+      }
+      return;
+    }
+
+    // 1. Check slim top collection shelf cards (tap collected illustration to bounce it & its furniture!)
+    if (p.y < 64) {
+      for (const furn of FURNITURE) {
+        const slot = getCollectionSlotCenter(furn.id);
+        if (Math.abs(p.x - slot.x) < 30 && Math.abs(p.y - slot.y) < 28) {
+          if (furn.collected) {
+            furn.tapBounce = 1.2;
+            furn.plaquePop = 1.2;
+            playCollectionSparkle(furn.id);
+            spawnSparkles(furn.x, furn.y, furn.color, 10, 0.9);
+          }
+          return;
+        }
+      }
+    }
+
+    // 2. Check sound blobs (generous hit radius for 5-year-old fingers)
+    let bestBlob = null;
+    let bestDist = Infinity;
+    for (let i = blobs.length - 1; i >= 0; i--) {
+      const bl = blobs[i];
+      if (bl.isDragged || bl.stuffingBottle) continue;
+      const d = Math.hypot(p.x - bl.x, p.y - bl.y);
+      if (d < bl.radius + 36 && d < bestDist) {
+        bestDist = d;
+        bestBlob = bl;
+      }
+    }
+
+    if (bestBlob) {
+      bestBlob.isDragged = true;
+      bestBlob.pointerId = e.pointerId;
+      bestBlob.vx = 0;
+      bestBlob.vy = 0;
+      bestBlob.x = lerp(bestBlob.x, p.x, 0.6);
+      bestBlob.y = lerp(bestBlob.y, p.y, 0.6);
+      activeDrags.set(e.pointerId, bestBlob);
+      playTone('sine', 440, 620, 0.08, 0.15);
+      return;
+    }
+
+    // 3. Check bottles (tap bottle to jiggle layers & hear stored sound)
+    for (const b of BOTTLES) {
+      const m = getBottleMetrics(b);
+      if (Math.abs(p.x - b.x) < m.w * 0.7 && p.y > m.topY - 25 && p.y < b.baseY + 15) {
+        b.wobble = 1.1;
+        b.mouthHover = 0.8;
+        if (b.layers.length > 0) {
+          const topLay = b.layers[b.layers.length - 1];
+          topLay.appearBounce = 0.9;
+          playEmitterSound(topLay.typeId, 0.75);
+        } else {
+          playTone('sine', 380, 540, 0.1, 0.16);
+        }
+        return;
+      }
+    }
+
+    // 4. Check sound emitters (tap emitter to manually spawn & resonate!)
+    for (const em of EMITTERS) {
+      if (Math.hypot(p.x - em.x, p.y - em.y) < 58) {
+        spawnBlobFromEmitter(em, false);
+        spawnSparkles(em.x, em.y, em.color, 7, 0.7);
+        return;
+      }
+    }
+
+    // 5. Check furniture
+    for (const furn of FURNITURE) {
+      if (Math.hypot(p.x - furn.x, p.y - furn.y) < 56) {
+        furn.tapBounce = 0.9;
+        playTone('triangle', 320 + furn.id * 22, 420 + furn.id * 22, 0.09, 0.13);
+        return;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    const blob = activeDrags.get(e.pointerId);
+    if (!blob) return;
+    e.preventDefault();
+    const p = toLogicalCoords(e.clientX, e.clientY);
+    blob.x = p.x;
+    blob.y = p.y;
+
+    // Check proximity to open glowing bottle mouths!
+    for (const b of BOTTLES) {
+      if (b.burstState !== 'idle') continue;
+      const m = getBottleMetrics(b);
+      const mouthDist = Math.hypot(blob.x - b.x, blob.y - m.topY);
+      const bodyHit = Math.abs(blob.x - b.x) < m.w * 0.55 && blob.y > m.topY - 12 && blob.y < b.baseY + 8;
+      if (mouthDist < 120 * b.scale) {
+        b.mouthHover = Math.max(b.mouthHover, 1.0);
+      }
+      if (mouthDist < 56 * b.scale || bodyHit) {
+        activeDrags.delete(e.pointerId);
+        beginStuffingBlob(blob, b);
+        return;
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    const blob = activeDrags.get(e.pointerId);
+    if (!blob) return;
+    activeDrags.delete(e.pointerId);
+
+    // Generous magnetic capture into nearest open bottle mouth
+    let nearestBottle = null;
+    let nearestDist = Infinity;
+    for (const b of BOTTLES) {
+      if (b.burstState !== 'idle') continue;
+      const m = getBottleMetrics(b);
+      const d = Math.hypot(blob.x - b.x, blob.y - (m.topY + m.h * 0.25));
+      if (d < 145 * b.scale && d < nearestDist) {
+        nearestDist = d;
+        nearestBottle = b;
+      }
+    }
+
+    if (nearestBottle) {
+      beginStuffingBlob(blob, nearestBottle);
+    } else {
+      blob.isDragged = false;
+      blob.pointerId = null;
+      blob.vx = (Math.random() - 0.5) * 60;
+      blob.vy = -35;
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  canvas.addEventListener('pointermove', onPointerMove, { passive: false });
+  canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  // ==================== UPDATE LOOP ====================
+  let lastTimestamp = performance.now();
+
+  function update(dt) {
+    worldTime += dt;
+    activeDraggedCount = activeDrags.size;
+
+    if (chorusFlashAlpha > 0) {
+      chorusFlashAlpha = Math.max(0, chorusFlashAlpha - dt * 1.4);
+    }
+
+    // Track fast 4-stage progression and pop the large stage emblem on each transition!
+    const { stageIdx } = getCurrentStageInfo();
+    if (stageIdx !== lastStageIdx) {
+      lastStageIdx = stageIdx;
+      stageBannerPop = 1.0;
+      playStageChime(stageIdx);
+    }
+    if (stageBannerPop > 0) {
+      stageBannerPop = Math.max(0, stageBannerPop - dt * 1.6);
+    }
+
+    // Sleeping person continuous movement (30s+ idle keeps breathing & shifting)
+    sleeper.breathPhase += dt * 1.85;
+    sleeper.mouthPhase += dt * 2.5;
+    sleeper.postureTimer -= dt;
+    if (sleeper.postureTimer <= 0) {
+      sleeper.postureTimer = 5.0 + Math.random() * 4.0;
+      sleeper.targetPosture = (sleeper.targetPosture + 1) % 3;
+    }
+    sleeper.shiftBlend = lerp(sleeper.shiftBlend, sleeper.targetPosture, Math.min(1, dt * 2.2));
+
+    // Stage-based sound spawning
+    const stageCfg = STAGES[stageIdx];
+    const effectiveInterval = blobs.length < MIN_LIVELY_BLOBS
+      ? Math.min(stageCfg.spawnInterval, 0.48)
+      : stageCfg.spawnInterval;
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnTimer = effectiveInterval * (0.8 + Math.random() * 0.4);
+      const activePool = EMITTERS.filter(e => e.minStage <= stageCfg.maxStageAllowed);
+      if (activePool.length > 0) {
+        const chosen = activePool[Math.floor(Math.random() * activePool.length)];
+        spawnBlobFromEmitter(chosen, false);
+      }
+    }
+
+    // Update emitters
+    for (const em of EMITTERS) {
+      if (em.pulse > 0) em.pulse = Math.max(0, em.pulse - dt * 2.4);
+    }
+
+    // Update resonance chain links
+    for (let i = resonanceLinks.length - 1; i >= 0; i--) {
+      const rl = resonanceLinks[i];
+      rl.progress += dt * 3.3;
+      if (rl.progress >= 0.62 && !rl.spawned) {
+        rl.spawned = true;
+        spawnBlobFromEmitter(rl.targetEmitter, true);
+        if (rl.depth < 2 && Math.random() < 0.48) {
+          triggerResonanceFrom(rl.targetEmitter, rl.depth + 1);
+        }
+      }
+      if (rl.progress >= 1.3) {
+        resonanceLinks.splice(i, 1);
+      }
+    }
+
+    // Update sound blobs
+    for (let i = blobs.length - 1; i >= 0; i--) {
+      const bl = blobs[i];
+      bl.age += dt;
+      bl.wobblePhase += dt * 5.4;
+      if (bl.resonanceHalo > 0) bl.resonanceHalo = Math.max(0, bl.resonanceHalo - dt * 0.8);
+
+      if (bl.stuffingBottle) {
+        const b = bl.stuffingBottle;
+        const m = getBottleMetrics(b);
+        bl.stuffProgress += dt * 4.6;
+        const t = Math.min(1, bl.stuffProgress);
+        bl.x = lerp(bl.x, b.x, t * 0.5 + 0.28);
+        bl.y = lerp(bl.y, m.topY + 6 + t * (m.h * 0.6), 0.38);
+        bl.scale = 1 - t * 0.45;
+        if (bl.stuffProgress >= 1) {
+          completeStuffingBlob(bl, b);
+          blobs.splice(i, 1);
+        }
+        continue;
+      }
+
+      bl.scale = Math.min(1, bl.scale + dt * 4.5);
+
+      if (!bl.isDragged) {
+        bl.vx += Math.sin(worldTime * 1.7 + bl.wobblePhase) * 26 * dt;
+        bl.vy += Math.cos(worldTime * 1.4 + bl.wobblePhase) * 24 * dt;
+        bl.vx *= 0.985;
+        bl.vy *= 0.985;
+        bl.x += bl.vx * dt;
+        bl.y += bl.vy * dt;
+
+        // Soft room bounds (expanded downward since bottle shelf is now compact!)
+        if (bl.x < 75) { bl.x = 75; bl.vx = Math.abs(bl.vx) * 0.8 + 18; }
+        if (bl.x > LW - 75) { bl.x = LW - 75; bl.vx = -Math.abs(bl.vx) * 0.8 - 18; }
+        if (bl.y < 105) { bl.y = 105; bl.vy = Math.abs(bl.vy) * 0.8 + 18; }
+        if (bl.y > 700) { bl.y = 700; bl.vy = -Math.abs(bl.vy) * 0.8 - 22; }
+      }
+    }
+
+    // Soft blob-to-blob separation
+    for (let i = 0; i < blobs.length; i++) {
+      const a = blobs[i];
+      if (a.isDragged || a.stuffingBottle) continue;
+      for (let j = i + 1; j < blobs.length; j++) {
+        const b = blobs[j];
+        if (b.isDragged || b.stuffingBottle) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const minD = a.radius + b.radius + 8;
+        if (dist < minD) {
+          const push = (minD - dist) * 1.8 * dt;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          a.x -= nx * push * 18;
+          a.y -= ny * push * 18;
+          b.x += nx * push * 18;
+          b.y += ny * push * 18;
+        }
+      }
+    }
+
+    // Update bottles & layers
+    for (const b of BOTTLES) {
+      b.scale = lerp(b.scale, b.targetScale, Math.min(1, dt * 5));
+      if (b.wobble > 0) b.wobble = Math.max(0, b.wobble - dt * 2.5);
+      if (b.mouthHover > 0) b.mouthHover = Math.max(0, b.mouthHover - dt * 3.8);
+      if (b.glowEnergy > 0) b.glowEnergy = Math.max(0, b.glowEnergy - dt * 1.5);
+
+      for (const lay of b.layers) {
+        if (lay.appearBounce > 0) {
+          lay.appearBounce = Math.max(0, lay.appearBounce - dt * 2.8);
+        }
+      }
+
+      if (b.burstState === 'idle') {
+        // Removed cork rests nicely right beside the bottle
+        b.corkX = lerp(b.corkX, b.x + 56 * b.scale, Math.min(1, dt * 8));
+        b.corkY = lerp(b.corkY, b.baseY - 11, Math.min(1, dt * 8));
+      } else if (b.burstState === 'primed') {
+        // Cork snaps onto the mouth and bottle trembles & swells before popping!
+        const m = getBottleMetrics(b);
+        b.wobble = 1.6;
+        b.corkX = lerp(b.corkX, b.x, Math.min(1, dt * 22));
+        b.corkY = lerp(b.corkY, m.topY - 4, Math.min(1, dt * 22));
+        b.corkRot = lerp(b.corkRot, 0, Math.min(1, dt * 22));
+        b.burstTimer -= dt;
+        if (b.burstTimer <= 0) {
+          triggerBottleExplosion(b);
+        }
+      } else if (b.burstState === 'popped') {
+        b.burstTimer -= dt;
+        b.corkX += b.corkVX * dt;
+        b.corkY += b.corkVY * dt;
+        b.corkVY += 1100 * dt;
+        b.corkRot += 12 * dt;
+        if (b.corkY < 80) {
+          b.corkY = 80;
+          b.corkVY = Math.abs(b.corkVY) * 0.7;
+        }
+        if (b.corkX < 55 || b.corkX > LW - 55) {
+          b.corkVX *= -0.82;
+        }
+        if (b.burstTimer <= 0) {
+          finishBottleExplosion(b);
+        }
+      }
+    }
+
+    // Chorus fountain notes erupting out of exploded bottles
+    for (let i = chorusFountains.length - 1; i >= 0; i--) {
+      const cf = chorusFountains[i];
+      if (cf.delay > 0) {
+        cf.delay -= dt;
+        continue;
+      }
+      cf.x += cf.vx * dt;
+      cf.y += cf.vy * dt;
+      cf.vy += 320 * dt;
+      cf.phase += dt * 8;
+      cf.life -= dt * 0.52;
+      if (cf.life <= 0) chorusFountains.splice(i, 1);
+    }
+
+    // House vibration & furniture updates
+    if (houseShakeTimer > 0) {
+      houseShakeTimer = Math.max(0, houseShakeTimer - dt);
+    }
+    for (const f of FURNITURE) {
+      if (f.shakeBoost > 0) f.shakeBoost = Math.max(0, f.shakeBoost - dt * 0.45);
+      if (f.tapBounce > 0) f.tapBounce = Math.max(0, f.tapBounce - dt * 2.4);
+      if (f.plaquePop > 0) f.plaquePop = Math.max(0, f.plaquePop - dt * 2.0);
+    }
+
+    // Flying collection stars
+    for (let i = flyingCollectionStars.length - 1; i >= 0; i--) {
+      const st = flyingCollectionStars[i];
+      st.t += dt * 1.45;
+      if (st.t > 0) {
+        const p = Math.min(1, st.t);
+        const ease = 1 - Math.pow(1 - p, 3);
+        st.x = lerp(st.startX, st.targetX, ease);
+        st.y = lerp(st.startY, st.targetY, ease) - Math.sin(p * Math.PI) * 95;
+        if (p >= 1) {
+          st.furn.collected = true;
+          st.furn.plaquePop = 1.3;
+          playCollectionSparkle(st.furn.id);
+          spawnSparkles(st.targetX, st.targetY, st.color, 12, 0.8);
+          flyingCollectionStars.splice(i, 1);
+        }
+      }
+    }
+
+    // Chorus waves
+    for (let i = chorusWaves.length - 1; i >= 0; i--) {
+      const w = chorusWaves[i];
+      if (w.delay > 0) {
+        w.delay -= dt;
+        continue;
+      }
+      w.r += dt * 680;
+      w.alpha = Math.max(0, 1 - w.r / w.maxR);
+      if (w.r >= w.maxR) chorusWaves.splice(i, 1);
+    }
+
+    // Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 110 * dt;
+      pt.life -= pt.decay * dt;
+      if (pt.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // ==================== DRAWING FUNCTIONS ====================
+  function getShakeOffset(id, boost = 0) {
+    let amp = boost * 8;
+    if (houseShakeTimer > 0) {
+      const fade = Math.min(1, houseShakeTimer / 0.6);
+      amp += houseShakeIntensity * 8.5 * fade;
+    }
+    if (amp <= 0.05) return { dx: 0, dy: 0, rot: 0 };
+    const t = worldTime * 38 + id * 2.3;
+    return {
+      dx: Math.sin(t) * amp,
+      dy: Math.cos(t * 1.3) * amp * 0.75,
+      rot: Math.sin(t * 0.9) * amp * 0.014
+    };
+  }
+
+  function withFurnitureShake(furn, drawFn) {
+    const sh = getShakeOffset(furn.id, furn.tapBounce * 1.2 + furn.shakeBoost * 0.38);
+    ctx.save();
+    ctx.translate(furn.x + sh.dx, furn.y + sh.dy);
+    ctx.rotate(sh.rot);
+    if (furn.tapBounce > 0) {
+      const s = 1 + Math.sin(furn.tapBounce * Math.PI) * 0.16;
+      ctx.scale(s, s);
+    }
+    ctx.translate(-furn.x, -furn.y);
+    drawFn();
+    ctx.restore();
+  }
+
+  function drawRoomBackground() {
+    ctx.fillStyle = '#252a54';
+    ctx.fillRect(-400, -300, LW + 800, LH + 600);
+
+    // Cozy wallpaper stripes
+    ctx.fillStyle = '#2d3363';
+    for (let x = -200; x < LW + 200; x += 64) {
+      ctx.fillRect(x, 60, 30, 535);
+    }
+
+    // Baseboard wainscoting
+    ctx.fillStyle = '#403b6b';
+    ctx.fillRect(-300, 580, LW + 600, 28);
+    ctx.fillStyle = '#56508a';
+    ctx.fillRect(-300, 576, LW + 600, 6);
+
+    // Warm wooden floor (extends down to y=792 so room feels spacious!)
+    const floorGrad = ctx.createLinearGradient(0, 608, 0, 795);
+    floorGrad.addColorStop(0, '#543c59');
+    floorGrad.addColorStop(1, '#3d2a42');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-300, 608, LW + 600, 195);
+
+    ctx.strokeStyle = 'rgba(20, 10, 25, 0.32)';
+    ctx.lineWidth = 2;
+    for (let y = 638; y < 792; y += 36) {
+      ctx.beginPath();
+      ctx.moveTo(-200, y);
+      ctx.lineTo(LW + 200, y);
+      ctx.stroke();
+    }
+  }
+
+  // Fix 3: Large, unmistakable 4-Stage Night Progression Banner above the window + vivid sky changes!
+  function drawLargeStageProgressAboveWindow(wx, wy, ww) {
+    const { stageIdx, localT } = getCurrentStageInfo();
+    const bannerW = 316;
+    const bannerH = 66;
+    const bx = wx + (ww - bannerW) * 0.5;
+    const by = wy - 80;
+
+    // Backing track pill
+    roundRectPath(ctx, bx, by, bannerW, bannerH, 33);
+    ctx.fillStyle = 'rgba(24, 20, 52, 0.88)';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = STAGES[stageIdx].badgeColor;
+    ctx.stroke();
+
+    // Connecting progress bar behind the 4 large stage badges
+    const firstX = bx + 44;
+    const stepX = 76;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    roundRectPath(ctx, firstX, by + bannerH * 0.5 - 5, stepX * 3, 10, 5);
+    ctx.fill();
+
+    const totalFill = Math.min(3, stageIdx + localT) / 3;
+    const progGrad = ctx.createLinearGradient(firstX, 0, firstX + stepX * 3, 0);
+    progGrad.addColorStop(0, '#74c0fc');
+    progGrad.addColorStop(0.5, '#ffd43b');
+    progGrad.addColorStop(1, '#ff8787');
+    ctx.fillStyle = progGrad;
+    roundRectPath(ctx, firstX, by + bannerH * 0.5 - 5, stepX * 3 * totalFill, 10, 5);
+    ctx.fill();
+
+    // 4 Big Stage Medallions (0: Early Night, 1: Deep Night, 2: Midnight, 3: Near Dawn)
+    for (let s = 0; s < 4; s++) {
+      const mx = firstX + s * stepX;
+      const my = by + bannerH * 0.5;
+      const active = s === stageIdx;
+      const passed = s < stageIdx;
+      const popScale = active ? 1.18 + Math.sin(stageBannerPop * Math.PI) * 0.25 + Math.sin(worldTime * 5) * 0.05 : 0.92;
+
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.scale(popScale, popScale);
+
+      if (active) {
+        ctx.shadowColor = STAGES[s].badgeColor;
+        ctx.shadowBlur = 18;
+      }
+
+      // Medallion circle
+      ctx.beginPath();
+      ctx.arc(0, 0, 23, 0, Math.PI * 2);
+      ctx.fillStyle = active
+        ? (s === 3 ? '#ff6b6b' : s === 2 ? '#3b206e' : '#1e2a68')
+        : (passed ? '#3a3768' : '#1b1838');
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.lineWidth = active ? 4 : 2;
+      ctx.strokeStyle = active ? '#fff3bf' : (passed ? STAGES[s].badgeColor : 'rgba(255,255,255,0.22)');
+      ctx.stroke();
+
+      // Clear pictorial icon inside each medallion (NO TEXT)
+      const alpha = active ? 1.0 : (passed ? 0.85 : 0.42);
+      ctx.globalAlpha = alpha;
+
+      if (s === 0) {
+        // Stage 1: Early Night - Slender Crescent Moon
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath(); ctx.arc(-1, 0, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = active ? '#1e2a68' : '#1b1838';
+        ctx.beginPath(); ctx.arc(5, -3, 10, 0, Math.PI * 2); ctx.fill();
+      } else if (s === 1) {
+        // Stage 2: Deep Night - Bright Moon + Twinkling Stars
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(-3, 2, 10, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = active ? '#1e2a68' : '#1b1838';
+        ctx.beginPath(); ctx.arc(3, -1, 7, 0, Math.PI * 2); ctx.fill();
+        drawMiniStar(9, -8, 5.5, '#fff3bf');
+        drawMiniStar(-10, -9, 4, '#74c0fc');
+      } else if (s === 2) {
+        // Stage 3: Midnight - Big Glowing Golden Full Moon + Rays
+        ctx.fillStyle = 'rgba(255, 212, 59, 0.32)';
+        ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fcc419';
+        ctx.beginPath(); ctx.arc(-4, -3, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(4, 4, 2.5, 0, Math.PI * 2); ctx.fill();
+      } else {
+        // Stage 4: Near Dawn - Rising Morning Sun over Horizon!
+        ctx.strokeStyle = '#ffe066';
+        ctx.lineWidth = 2.5;
+        for (let r = 0; r < 5; r++) {
+          const ang = Math.PI + (r + 0.5) * (Math.PI / 5);
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(ang) * 11, 5 + Math.sin(ang) * 11);
+          ctx.lineTo(Math.cos(ang) * 16, 5 + Math.sin(ang) * 16);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, 6, 10, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#fff3bf';
+        ctx.fillRect(-15, 5, 30, 4);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawWindowAndSky(furn) {
+    const { stageIdx, nextIdx, blend, cyclePos } = getCurrentStageInfo();
+    const s1 = STAGES[stageIdx];
+    const s2 = STAGES[nextIdx];
+
+    withFurnitureShake(furn, () => {
+      const wx = 490, wy = 178, ww = 260, wh = 262;
+
+      // Sky gradient inside window
+      const skyG = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+      skyG.addColorStop(0, lerpColor(s1.skyTop, s2.skyTop, blend));
+      skyG.addColorStop(1, lerpColor(s1.skyBot, s2.skyBot, blend));
+      roundRectPath(ctx, wx, wy, ww, wh, 16);
+      ctx.fillStyle = skyG;
+      ctx.fill();
+
+      ctx.save();
+      roundRectPath(ctx, wx, wy, ww, wh, 16);
+      ctx.clip();
+
+      // Twinkling stars
+      const starVis = stageIdx === 3 ? lerp(0.45, 0.15, blend) : 0.95;
+      for (const st of stars) {
+        const tw = 0.4 + 0.6 * Math.sin(worldTime * 3.5 + st.phase);
+        ctx.fillStyle = `rgba(255, 250, 210, ${tw * starVis})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Moon arcing across the window + Dawn sun glow in stage 3!
+      const moonX = wx + 32 + cyclePos * (ww - 64);
+      const moonY = wy + 175 - Math.sin(cyclePos * Math.PI) * 115;
+      const moonGlow = ctx.createRadialGradient(moonX, moonY, 6, moonX, moonY, 58);
+      moonGlow.addColorStop(0, 'rgba(255, 244, 180, 0.9)');
+      moonGlow.addColorStop(1, 'rgba(255, 244, 180, 0)');
+      ctx.fillStyle = moonGlow;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 58, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff5b8';
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 23, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (stageIdx === 0 || stageIdx === 1) {
+        const offset = stageIdx === 0 ? 11 : 17;
+        ctx.fillStyle = lerpColor(s1.skyTop, s2.skyTop, blend);
+        ctx.beginPath();
+        ctx.arc(moonX + offset, moonY - 4, 19, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Warm morning sun peeking up at Near Dawn (stage 3)
+      if (stageIdx === 3) {
+        const sunY = wy + wh - 16;
+        const sunG = ctx.createRadialGradient(wx + ww * 0.72, sunY, 6, wx + ww * 0.72, sunY, 88);
+        sunG.addColorStop(0, 'rgba(255, 230, 120, 0.95)');
+        sunG.addColorStop(0.5, 'rgba(255, 135, 115, 0.5)');
+        sunG.addColorStop(1, 'rgba(255, 135, 115, 0)');
+        ctx.fillStyle = sunG;
+        ctx.beginPath(); ctx.arc(wx + ww * 0.72, sunY, 88, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Distant hills silhouette
+      ctx.fillStyle = '#171a3a';
+      ctx.beginPath();
+      ctx.moveTo(wx, wy + wh);
+      ctx.quadraticCurveTo(wx + 70, wy + wh - 42, wx + 150, wy + wh - 18);
+      ctx.quadraticCurveTo(wx + 210, wy + wh - 38, wx + ww, wy + wh - 12);
+      ctx.lineTo(wx + ww, wy + wh);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Window cross muntins & wooden frame
+      ctx.strokeStyle = '#6d5c8d';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(wx + ww * 0.5, wy);
+      ctx.lineTo(wx + ww * 0.5, wy + wh);
+      ctx.moveTo(wx, wy + wh * 0.52);
+      ctx.lineTo(wx + ww, wy + wh * 0.52);
+      ctx.stroke();
+
+      roundRectPath(ctx, wx - 6, wy - 6, ww + 12, wh + 12, 18);
+      ctx.strokeStyle = '#9b84c2';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+
+      // Curtains
+      ctx.fillStyle = '#7950f2';
+      ctx.beginPath();
+      ctx.moveTo(wx - 14, wy - 10);
+      ctx.quadraticCurveTo(wx + 32, wy + wh * 0.45, wx + 8, wy + wh + 10);
+      ctx.lineTo(wx - 22, wy + wh + 10);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(wx + ww + 14, wy - 10);
+      ctx.quadraticCurveTo(wx + ww - 32, wy + wh * 0.45, wx + ww - 8, wy + wh + 10);
+      ctx.lineTo(wx + ww + 22, wy + wh + 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // Sill
+      roundRectPath(ctx, wx - 24, wy + wh - 2, ww + 48, 18, 8);
+      ctx.fillStyle = '#b197fc';
+      ctx.fill();
+
+      // Large 4-Stage Display right above the window!
+      drawLargeStageProgressAboveWindow(wx, wy, ww);
+    });
+  }
+
+  function drawAllFurnitureAndSleeper() {
+    // 1. Window + Large 4-Stage Display (Furniture #1)
+    drawWindowAndSky(FURNITURE[1]);
+
+    // 2. Moon Painting (Furniture #2)
+    withFurnitureShake(FURNITURE[2], () => {
+      roundRectPath(ctx, 98, 178, 94, 94, 10);
+      ctx.fillStyle = '#a47551'; ctx.fill();
+      roundRectPath(ctx, 107, 187, 76, 76, 6);
+      ctx.fillStyle = '#1b2856'; ctx.fill();
+      ctx.fillStyle = '#ffd54f';
+      ctx.beginPath(); ctx.arc(145, 224, 20, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1b2856';
+      ctx.beginPath(); ctx.arc(154, 218, 16, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // 3. Flower Painting (Furniture #3)
+    withFurnitureShake(FURNITURE[3], () => {
+      roundRectPath(ctx, 275, 206, 80, 88, 10);
+      ctx.fillStyle = '#b08968'; ctx.fill();
+      roundRectPath(ctx, 283, 214, 64, 72, 6);
+      ctx.fillStyle = '#2c224a'; ctx.fill();
+      ctx.strokeStyle = '#66bb6a'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(315, 276); ctx.lineTo(315, 244); ctx.stroke();
+      for (let a = 0; a < 5; a++) {
+        const ang = (a * Math.PI * 2) / 5;
+        ctx.fillStyle = '#ff80ab';
+        ctx.beginPath();
+        ctx.arc(315 + Math.cos(ang) * 10, 240 + Math.sin(ang) * 10, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ffee58';
+      ctx.beginPath(); ctx.arc(315, 240, 6, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // 12. Wall Poster (Furniture #12)
+    withFurnitureShake(FURNITURE[12], () => {
+      roundRectPath(ctx, 992, 175, 86, 118, 8);
+      ctx.fillStyle = '#3c4086'; ctx.fill();
+      ctx.fillStyle = '#ffd166';
+      ctx.fillRect(986, 170, 98, 8);
+      ctx.beginPath();
+      ctx.arc(1035, 225, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#80ffdb'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(1035, 225, 30, 10, -0.35, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    // 6. Ceiling Lamp (Furniture #6 - positioned at left-center ceiling so window stage display is super clear)
+    withFurnitureShake(FURNITURE[6], () => {
+      const lx = 395;
+      ctx.strokeStyle = '#b0a8c8'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(lx, 62); ctx.lineTo(lx, 108); ctx.stroke();
+      const glow = ctx.createRadialGradient(lx, 138, 8, lx, 138, 95);
+      glow.addColorStop(0, 'rgba(255, 230, 140, 0.36)');
+      glow.addColorStop(1, 'rgba(255, 230, 140, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(lx, 138, 95, 0, Math.PI * 2); ctx.fill();
+
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath(); ctx.arc(lx, 128, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f4a261';
+      ctx.beginPath();
+      ctx.moveTo(lx - 34, 128);
+      ctx.quadraticCurveTo(lx, 88, lx + 34, 128);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // 7. Floor Rug (Furniture #7)
+    withFurnitureShake(FURNITURE[7], () => {
+      ctx.fillStyle = '#6741d9';
+      ctx.beginPath(); ctx.ellipse(625, 690, 200, 50, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#b197fc'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.ellipse(625, 690, 168, 36, 0, 0, Math.PI * 2); ctx.stroke();
+    });
+
+    // 4. Bookshelf (Furniture #4)
+    withFurnitureShake(FURNITURE[4], () => {
+      roundRectPath(ctx, 798, 330, 130, 282, 10);
+      ctx.fillStyle = '#7f5539'; ctx.fill();
+      ctx.fillStyle = '#582f0e';
+      ctx.fillRect(808, 344, 110, 72);
+      ctx.fillRect(808, 428, 110, 72);
+      ctx.fillRect(808, 512, 110, 82);
+      const bookCols = ['#ff6b6b', '#ffd166', '#06d6a0', '#4cc9f0', '#c77dff'];
+      for (let b = 0; b < 5; b++) {
+        roundRectPath(ctx, 814 + b * 20, 532 + (b % 2) * 6, 16, 62 - (b % 2) * 6, 3);
+        ctx.fillStyle = bookCols[b]; ctx.fill();
+      }
+      for (let b = 0; b < 3; b++) {
+        roundRectPath(ctx, 862 + b * 17, 366, 14, 50, 3);
+        ctx.fillStyle = bookCols[(b + 2) % 5]; ctx.fill();
+      }
+    });
+
+    // 13. Teacup on Bookshelf (Furniture #13)
+    withFurnitureShake(FURNITURE[13], () => {
+      ctx.fillStyle = '#f8bbd0';
+      ctx.beginPath(); ctx.ellipse(830, 412, 18, 5, 0, 0, Math.PI * 2); ctx.fill();
+      roundRectPath(ctx, 817, 392, 24, 19, 7);
+      ctx.fillStyle = '#f48fb1'; ctx.fill();
+      ctx.strokeStyle = '#f48fb1'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(842, 401, 6, -1.2, 1.2); ctx.stroke();
+    });
+
+    // 16. Flower Vase on top of Bookshelf (Furniture #16)
+    withFurnitureShake(FURNITURE[16], () => {
+      ctx.strokeStyle = '#66bb6a'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(895, 308); ctx.lineTo(895, 285); ctx.stroke();
+      ctx.fillStyle = '#ff5252';
+      ctx.beginPath(); ctx.arc(895, 282, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4dd0e1';
+      ctx.beginPath();
+      ctx.moveTo(886, 330);
+      ctx.quadraticCurveTo(879, 314, 890, 305);
+      ctx.lineTo(900, 305);
+      ctx.quadraticCurveTo(911, 314, 904, 330);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // 5. Potted Plant (Furniture #5)
+    withFurnitureShake(FURNITURE[5], () => {
+      roundRectPath(ctx, 430, 570, 44, 48, 8);
+      ctx.fillStyle = '#e07a5f'; ctx.fill();
+      const leaves = [-0.8, -0.35, 0.1, 0.55, 0.9];
+      for (const ang of leaves) {
+        ctx.save();
+        ctx.translate(452, 572);
+        ctx.rotate(ang + Math.sin(worldTime * 1.5 + ang) * 0.04);
+        ctx.fillStyle = '#2ecc71';
+        ctx.beginPath(); ctx.ellipse(0, -32, 13, 28, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+    });
+
+    // 10. Bedside Table (Furniture #10)
+    withFurnitureShake(FURNITURE[10], () => {
+      roundRectPath(ctx, 356, 528, 74, 92, 8);
+      ctx.fillStyle = '#9c6644'; ctx.fill();
+      roundRectPath(ctx, 365, 542, 56, 30, 5);
+      ctx.fillStyle = '#b08968'; ctx.fill();
+      ctx.fillStyle = '#ffd54f';
+      ctx.beginPath(); ctx.arc(393, 557, 4.5, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // 11. Kitchen Counter (Furniture #11)
+    withFurnitureShake(FURNITURE[11], () => {
+      roundRectPath(ctx, 1022, 488, 224, 142, 10);
+      ctx.fillStyle = '#38b2ac'; ctx.fill();
+      roundRectPath(ctx, 1016, 480, 236, 16, 6);
+      ctx.fillStyle = '#e2e8f0'; ctx.fill();
+      roundRectPath(ctx, 1036, 512, 92, 102, 6);
+      ctx.fillStyle = '#81e6d9'; ctx.fill();
+      roundRectPath(ctx, 1140, 512, 92, 102, 6);
+      ctx.fill();
+      ctx.fillStyle = '#37474f';
+      ctx.fillRect(1042, 475, 54, 6);
+      ctx.fillStyle = '#90a4ae';
+      ctx.fillRect(1150, 477, 68, 6);
+    });
+
+    // 0. Bed + Continuously Moving Sleeping Person (Furniture #0 & Emitter #0)
+    withFurnitureShake(FURNITURE[0], () => {
+      roundRectPath(ctx, 36, 470, 26, 178, 10);
+      ctx.fillStyle = '#8d5b4c'; ctx.fill();
+      roundRectPath(ctx, 326, 520, 24, 128, 10);
+      ctx.fill();
+      roundRectPath(ctx, 54, 542, 280, 74, 14);
+      ctx.fillStyle = '#fff3e0'; ctx.fill();
+      roundRectPath(ctx, 50, 590, 288, 34, 6);
+      ctx.fillStyle = '#a47148'; ctx.fill();
+
+      // Pillow
+      ctx.save();
+      ctx.translate(106, 536);
+      ctx.rotate(-0.08);
+      roundRectPath(ctx, -38, -22, 76, 42, 16);
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.restore();
+
+      // SLEEPING PERSON
+      const breath = Math.sin(sleeper.breathPhase);
+      const shift = Math.sin(sleeper.shiftBlend * Math.PI * 0.5);
+      const headTilt = -0.1 + Math.sin(worldTime * 0.45) * 0.11 + shift * 0.12;
+
+      ctx.save();
+      ctx.translate(122 + shift * 6, 526 + breath * 1.8);
+      ctx.rotate(headTilt);
+      ctx.fillStyle = '#748ffc';
+      ctx.beginPath();
+      ctx.moveTo(-20, -10);
+      ctx.quadraticCurveTo(-5, -46, 26, -24 + Math.sin(worldTime * 1.8) * 3);
+      ctx.lineTo(14, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fff3bf';
+      ctx.beginPath(); ctx.arc(27, -23 + Math.sin(worldTime * 1.8) * 3, 7, 0, Math.PI * 2); ctx.fill();
+
+      ctx.fillStyle = '#ffccac';
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255, 118, 138, 0.45)';
+      ctx.beginPath(); ctx.arc(6, 7, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#5c4033'; ctx.lineWidth = 2.8;
+      ctx.beginPath(); ctx.arc(7, -3, 6, 0.15, Math.PI - 0.15); ctx.stroke();
+      const mouthR = 2.5 + (Math.sin(sleeper.mouthPhase) + 1) * 2.6 + EMITTERS[0].pulse * 3;
+      ctx.fillStyle = '#8d4a43';
+      ctx.beginPath(); ctx.arc(15, 7, mouthR, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+
+      const chestH = 512 - breath * 7 - EMITTERS[0].pulse * 5;
+      const kneeShift = Math.sin(worldTime * 0.35) * 14;
+      ctx.fillStyle = '#ff6b6b';
+      ctx.beginPath();
+      ctx.moveTo(132, 590);
+      ctx.lineTo(132, 532);
+      ctx.quadraticCurveTo(185, chestH, 235 + kneeShift, 522 - shift * 10);
+      ctx.quadraticCurveTo(285, 515, 326, 552);
+      ctx.lineTo(326, 592);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+      for (let d = 0; d < 5; d++) {
+        ctx.beginPath();
+        ctx.arc(162 + d * 34, 558 + (d % 2) * 14 - breath * 2.5, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const armSwing = Math.sin(worldTime * 0.55) * 12 + shift * 10;
+      ctx.strokeStyle = '#748ffc';
+      ctx.lineWidth = 14;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(146, 542);
+      ctx.quadraticCurveTo(165, 560 + armSwing * 0.5, 184 + armSwing, 555 + breath * 3);
+      ctx.stroke();
+      ctx.fillStyle = '#ffccac';
+      ctx.beginPath();
+      ctx.arc(188 + armSwing, 555 + breath * 3, 7, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 8. Star Cushion (Furniture #8)
+    withFurnitureShake(FURNITURE[8], () => {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath(); ctx.ellipse(388, 662, 28, 17, -0.1, 0, Math.PI * 2); ctx.fill();
+      drawMiniStar(388, 661, 9, '#ffffff');
+    });
+
+    // 9. Round Cushion (Furniture #9)
+    withFurnitureShake(FURNITURE[9], () => {
+      ctx.fillStyle = '#ff80ab';
+      ctx.beginPath(); ctx.ellipse(452, 682, 26, 15, 0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fce4ec';
+      ctx.beginPath(); ctx.arc(452, 681, 5, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // 14. Teddy Bear (Furniture #14)
+    withFurnitureShake(FURNITURE[14], () => {
+      ctx.fillStyle = '#d49a6a';
+      ctx.beginPath(); ctx.arc(78, 642, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(106, 642, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(92, 676, 19, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(92, 652, 16, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f3d5b5';
+      ctx.beginPath(); ctx.arc(92, 678, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(92, 656, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#3e2723';
+      ctx.beginPath(); ctx.arc(87, 650, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(97, 650, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(92, 654, 2.8, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // 15. Toy Blocks (Furniture #15)
+    withFurnitureShake(FURNITURE[15], () => {
+      roundRectPath(ctx, 728, 674, 22, 22, 3);
+      ctx.fillStyle = '#4cc9f0'; ctx.fill();
+      roundRectPath(ctx, 752, 674, 22, 22, 3);
+      ctx.fillStyle = '#06d6a0'; ctx.fill();
+      ctx.fillStyle = '#ff595e';
+      ctx.beginPath();
+      ctx.moveTo(735, 674);
+      ctx.lineTo(751, 650);
+      ctx.lineTo(767, 674);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // 17. Slippers (Furniture #17)
+    withFurnitureShake(FURNITURE[17], () => {
+      ctx.fillStyle = '#4cc9f0';
+      ctx.beginPath(); ctx.ellipse(232, 692, 15, 9, -0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(260, 694, 15, 9, -0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e0f7ff';
+      ctx.beginPath(); ctx.arc(237, 690, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(265, 692, 6, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+
+  function drawSoundEmitters() {
+    for (const em of EMITTERS) {
+      const sh = getShakeOffset(em.id + 30, em.pulse * 0.9);
+      const s = 1 + em.pulse * 0.22;
+      ctx.save();
+      ctx.translate(em.x + sh.dx, em.y + sh.dy);
+      ctx.scale(s, s);
+
+      switch (em.id) {
+        case 0: // Snore bubble puff
+          if (em.pulse > 0.05 || Math.sin(sleeper.mouthPhase) > 0.2) {
+            const r = 8 + Math.sin(sleeper.mouthPhase) * 3 + em.pulse * 8;
+            ctx.fillStyle = 'rgba(232, 162, 255, 0.7)';
+            ctx.beginPath(); ctx.arc(20, 12, Math.max(3, r), 0, Math.PI * 2); ctx.fill();
+          }
+          break;
+
+        case 1: // Alarm Clock
+          ctx.fillStyle = '#ffd166';
+          ctx.beginPath(); ctx.arc(-15, -18, 9, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(15, -18, 9, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#ff5252';
+          ctx.beginPath(); ctx.arc(0, 0, 21, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#fff9db';
+          ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#333'; ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(0, 0); ctx.lineTo(0, -10);
+          ctx.moveTo(0, 0); ctx.lineTo(8, 4);
+          ctx.stroke();
+          break;
+
+        case 2: // Boiling Kettle
+          ctx.fillStyle = 'rgba(220, 252, 255, 0.6)';
+          ctx.beginPath();
+          ctx.arc(25, -18 - (worldTime * 22) % 14, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#f4a261'; ctx.lineWidth = 7;
+          ctx.beginPath(); ctx.moveTo(12, 4); ctx.lineTo(26, -10); ctx.stroke();
+          ctx.strokeStyle = '#3d405b'; ctx.lineWidth = 5;
+          ctx.beginPath(); ctx.arc(0, -10, 16, Math.PI, 0); ctx.stroke();
+          ctx.fillStyle = '#f4a261';
+          ctx.beginPath(); ctx.arc(0, 4, 20, Math.PI, 0);
+          ctx.lineTo(22, 16); ctx.lineTo(-22, 16); ctx.closePath(); ctx.fill();
+          ctx.save();
+          ctx.translate(0, -14 - Math.abs(Math.sin(worldTime * 16)) * 3);
+          ctx.fillStyle = '#e76f51';
+          ctx.fillRect(-10, 0, 20, 4);
+          ctx.beginPath(); ctx.arc(0, -3, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+          break;
+
+        case 3: // Dripping Faucet
+          ctx.strokeStyle = '#cfd8dc'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(14, 22);
+          ctx.lineTo(14, -8);
+          ctx.arc(2, -8, 12, 0, Math.PI, true);
+          ctx.lineTo(-10, 2);
+          ctx.stroke();
+          const dropGrow = (worldTime * 1.4) % 1;
+          ctx.fillStyle = '#48dbfb';
+          ctx.beginPath();
+          ctx.arc(-10, 7 + dropGrow * 14, 3 + dropGrow * 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          break;
+
+        case 4: // Pendulum Wall Clock
+          ctx.save();
+          ctx.rotate(Math.sin(worldTime * 3.6) * 0.32);
+          ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(0, 48); ctx.stroke();
+          ctx.fillStyle = '#ffd166';
+          ctx.beginPath(); ctx.arc(0, 50, 8, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+
+          roundRectPath(ctx, -22, -28, 44, 52, 10);
+          ctx.fillStyle = '#8d5b4c'; ctx.fill();
+          ctx.fillStyle = '#fff8e1';
+          ctx.beginPath(); ctx.arc(0, -4, 15, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#4e342e'; ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(0, -4); ctx.lineTo(Math.cos(worldTime) * 9, -4 + Math.sin(worldTime) * 9);
+          ctx.moveTo(0, -4); ctx.lineTo(0, -13);
+          ctx.stroke();
+          break;
+
+        case 5: // Retro Fridge
+          roundRectPath(ctx, -36, -110, 72, 232, 14);
+          ctx.fillStyle = '#7bed9f'; ctx.fill();
+          ctx.strokeStyle = '#2ed573'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(-36, -24); ctx.lineTo(36, -24); ctx.stroke();
+          roundRectPath(ctx, -26, -65, 7, 26, 3);
+          ctx.fillStyle = '#dfe4ea'; ctx.fill();
+          roundRectPath(ctx, -26, -8, 7, 36, 3);
+          ctx.fill();
+          break;
+
+        case 6: // Sleeping Black Cat
+          ctx.strokeStyle = '#1e272e'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(20, 4);
+          ctx.quadraticCurveTo(38, -6 + Math.sin(worldTime * 2.5) * 12, 34, -18);
+          ctx.stroke();
+          ctx.fillStyle = '#1e272e';
+          ctx.beginPath(); ctx.ellipse(0, 4, 24, 15, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(-14, -2, 13, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(-24, -8); ctx.lineTo(-22, -22); ctx.lineTo(-13, -13);
+          ctx.moveTo(-12, -13); ctx.lineTo(-5, -22); ctx.lineTo(-3, -8);
+          ctx.fill();
+          ctx.strokeStyle = '#a3e635'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(-17, -1, 3, 0, Math.PI); ctx.stroke();
+          ctx.beginPath(); ctx.arc(-9, -1, 3, 0, Math.PI); ctx.stroke();
+          break;
+
+        case 7: // Retro Radio
+          ctx.strokeStyle = '#dfe6e9'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(-12, -14); ctx.lineTo(14, -34); ctx.stroke();
+          roundRectPath(ctx, -26, -15, 52, 34, 8);
+          ctx.fillStyle = '#ff6b81'; ctx.fill();
+          roundRectPath(ctx, -20, -9, 24, 22, 4);
+          ctx.fillStyle = '#ffeaa7'; ctx.fill();
+          ctx.fillStyle = '#2d3436';
+          ctx.beginPath(); ctx.arc(14, -3, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(14, 9, 4, 0, Math.PI * 2); ctx.fill();
+          break;
+
+        case 8: // Window Sill Frog
+          roundRectPath(ctx, -24, 6, 48, 14, 4);
+          ctx.fillStyle = '#b56576'; ctx.fill();
+          ctx.fillStyle = '#2ed573';
+          ctx.beginPath(); ctx.ellipse(0, -3, 16, 12, 0, 0, Math.PI * 2); ctx.fill();
+          const sac = 5 + Math.abs(Math.sin(worldTime * 3)) * 4 + em.pulse * 6;
+          ctx.fillStyle = '#c8f7dc';
+          ctx.beginPath(); ctx.arc(0, 1, sac, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#2ed573';
+          ctx.beginPath(); ctx.arc(-8, -14, 6, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(8, -14, 6, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#111';
+          ctx.beginPath(); ctx.arc(-8, -14, 2.5, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(8, -14, 2.5, 0, Math.PI * 2); ctx.fill();
+          break;
+
+        case 9: // Wind-up Toy Robot
+          ctx.save();
+          ctx.translate(-20, 0);
+          ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-8, 0); ctx.stroke();
+          ctx.beginPath();
+          ctx.ellipse(-11, 0, 4, 7 * Math.abs(Math.cos(worldTime * 4)) + 1.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          roundRectPath(ctx, -16, -8, 32, 28, 5);
+          ctx.fillStyle = '#ff7f50'; ctx.fill();
+          roundRectPath(ctx, -13, -26, 26, 18, 5);
+          ctx.fillStyle = '#ffa502'; ctx.fill();
+          ctx.fillStyle = '#fff';
+          ctx.beginPath(); ctx.arc(-5, -17, 3.5, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(5, -17, 3.5, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#ff4757'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(0, -34); ctx.stroke();
+          ctx.fillStyle = '#ff4757';
+          ctx.beginPath(); ctx.arc(0, -35, 3.5, 0, Math.PI * 2); ctx.fill();
+          break;
+
+        case 10: // Electric Fan
+          ctx.fillStyle = '#3867d6';
+          ctx.fillRect(-5, 10, 10, 26);
+          roundRectPath(ctx, -18, 32, 36, 9, 4);
+          ctx.fill();
+          ctx.save();
+          ctx.translate(0, -8);
+          ctx.rotate(worldTime * 9);
+          ctx.fillStyle = '#74b9ff';
+          for (let b = 0; b < 3; b++) {
+            ctx.rotate((Math.PI * 2) / 3);
+            ctx.beginPath(); ctx.ellipse(0, -11, 6, 12, 0, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+          ctx.strokeStyle = '#a5d8ff'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.arc(0, -8, 24, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#3867d6';
+          ctx.beginPath(); ctx.arc(0, -8, 5, 0, Math.PI * 2); ctx.fill();
+          break;
+
+        case 11: // Retro Telephone
+          roundRectPath(ctx, -28, 12, 56, 10, 4);
+          ctx.fillStyle = '#8d6e63'; ctx.fill();
+          ctx.fillRect(-20, 22, 7, 22);
+          ctx.fillRect(13, 22, 7, 22);
+          ctx.fillStyle = '#c026d3';
+          ctx.beginPath();
+          ctx.moveTo(-20, 12); ctx.lineTo(-14, -8); ctx.lineTo(14, -8); ctx.lineTo(20, 12);
+          ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#fae8ff';
+          ctx.beginPath(); ctx.arc(0, 3, 7, 0, Math.PI * 2); ctx.fill();
+          ctx.save();
+          ctx.translate(0, -11 - em.pulse * 7);
+          ctx.rotate(Math.sin(worldTime * 22) * em.pulse * 0.2);
+          roundRectPath(ctx, -22, -6, 44, 9, 5);
+          ctx.fillStyle = '#e879f9'; ctx.fill();
+          ctx.restore();
+          break;
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawResonanceChains() {
+    for (const rl of resonanceLinks) {
+      const p = Math.min(1, rl.progress);
+      const alpha = rl.progress < 1 ? 0.9 : Math.max(0, 1 - (rl.progress - 1) * 3.3);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      ctx.strokeStyle = rl.color1;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(rl.x1, rl.y1, 14 + p * 36, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (rl.progress > 0.4) {
+        ctx.strokeStyle = rl.color2;
+        ctx.beginPath();
+        ctx.arc(rl.x2, rl.y2, 10 + (rl.progress - 0.4) * 42, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      const steps = 18;
+      const maxStep = Math.floor(steps * p);
+      const grad = ctx.createLinearGradient(rl.x1, rl.y1, rl.x2, rl.y2);
+      grad.addColorStop(0, rl.color1);
+      grad.addColorStop(1, rl.color2);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let s = 0; s <= maxStep; s++) {
+        const t = s / steps;
+        const bx = lerp(rl.x1, rl.x2, t);
+        const by = lerp(rl.y1, rl.y2, t) - Math.sin(t * Math.PI) * 38;
+        const wave = Math.sin(t * 16 - worldTime * 18) * 7;
+        if (s === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by + wave);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawSoundBlobShape(c, shape, r, phase) {
+    c.beginPath();
+    if (shape === 'spiky') {
+      const pts = 10;
+      for (let i = 0; i < pts * 2; i++) {
+        const ang = (i * Math.PI) / pts + phase * 0.15;
+        const rad = i % 2 === 0 ? r * (1.16 + Math.sin(phase + i) * 0.06) : r * 0.68;
+        const px = Math.cos(ang) * rad;
+        const py = Math.sin(ang) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    } else if (shape === 'fluffy') {
+      const lobes = 7;
+      for (let i = 0; i <= 42; i++) {
+        const ang = (i / 42) * Math.PI * 2;
+        const rad = r * (0.88 + 0.18 * Math.abs(Math.cos(ang * lobes * 0.5 + phase * 0.3)));
+        const px = Math.cos(ang) * rad;
+        const py = Math.sin(ang) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    } else if (shape === 'droplet') {
+      const sx = 1 + Math.sin(phase) * 0.08;
+      const sy = 1 - Math.sin(phase) * 0.08;
+      c.moveTo(0, -r * 1.18 * sy);
+      c.bezierCurveTo(r * 1.1 * sx, -r * 0.3, r * 1.05 * sx, r * 0.95 * sy, 0, r * 1.02 * sy);
+      c.bezierCurveTo(-r * 1.05 * sx, r * 0.95 * sy, -r * 1.1 * sx, -r * 0.3, 0, -r * 1.18 * sy);
+      c.closePath();
+    } else {
+      const pts = 12;
+      for (let i = 0; i < pts; i++) {
+        const ang = (i / pts) * Math.PI * 2;
+        const rad = r * (0.9 + (i % 2 === 0 ? 0.18 : -0.1) + Math.sin(phase + i) * 0.05);
+        const px = Math.cos(ang) * rad;
+        const py = Math.sin(ang) * rad;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+    }
+  }
+
+  function drawSoundBlobs() {
+    // Draw subtle animated dotted guide beam from dragged blob to nearest open bottle mouth!
+    for (const bl of blobs) {
+      if (bl.isDragged) {
+        let bestB = null;
+        let bestD = Infinity;
+        for (const b of BOTTLES) {
+          if (b.burstState !== 'idle') continue;
+          const m = getBottleMetrics(b);
+          const d = Math.hypot(bl.x - b.x, bl.y - m.topY);
+          if (d < bestD) { bestD = d; bestB = { b, m }; }
+        }
+        if (bestB) {
+          ctx.save();
+          ctx.strokeStyle = bl.color;
+          ctx.globalAlpha = 0.7;
+          ctx.lineWidth = 5;
+          ctx.setLineDash([10, 10]);
+          ctx.lineDashOffset = -worldTime * 60;
+          ctx.beginPath();
+          ctx.moveTo(bl.x, bl.y);
+          ctx.lineTo(bestB.b.x, bestB.m.topY);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    for (const bl of blobs) {
+      ctx.save();
+      ctx.translate(bl.x, bl.y);
+      const dragBoost = bl.isDragged ? 1.2 : 1.0;
+      let sx = bl.scale * dragBoost;
+      let sy = bl.scale * dragBoost;
+      if (bl.stuffingBottle) {
+        sx *= 0.58;
+        sy *= 1.35;
+      }
+      ctx.scale(sx, sy);
+
+      if (bl.resonanceHalo > 0) {
+        ctx.strokeStyle = `rgba(255, 245, 160, ${bl.resonanceHalo})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, bl.radius * 1.45, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.shadowColor = bl.color;
+      ctx.shadowBlur = bl.isDragged ? 24 : 12;
+
+      drawSoundBlobShape(ctx, bl.shape, bl.radius, bl.wobblePhase);
+      ctx.fillStyle = bl.color;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = bl.accent;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.38)';
+      ctx.beginPath();
+      ctx.arc(-bl.radius * 0.28, -bl.radius * 0.28, bl.radius * 0.24, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#221c35';
+      ctx.beginPath();
+      ctx.arc(-7, -3, 2.8, 0, Math.PI * 2);
+      ctx.arc(7, -3, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      const mouthOpen = 3 + Math.abs(Math.sin(bl.wobblePhase * 1.4)) * 3.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 4.5, bl.isDragged ? 6 : mouthOpen, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawBottleInteriorPath(c, b, m) {
+    const hw = m.w * 0.5;
+    const hnw = m.neckW * 0.5;
+    const topBodyY = m.topY + m.neckH;
+    c.beginPath();
+    c.moveTo(b.x - hnw, m.topY + 2);
+    c.lineTo(b.x + hnw, m.topY + 2);
+    c.lineTo(b.x + hnw, topBodyY);
+    if (b.style === 'round') {
+      c.bezierCurveTo(b.x + hw * 1.2, topBodyY + m.h * 0.14, b.x + hw * 1.16, b.baseY - 6, b.x, b.baseY);
+      c.bezierCurveTo(b.x - hw * 1.16, b.baseY - 6, b.x - hw * 1.2, topBodyY + m.h * 0.14, b.x - hnw, topBodyY);
+    } else if (b.style === 'wide') {
+      c.quadraticCurveTo(b.x + hw * 1.06, topBodyY + 10, b.x + hw, topBodyY + 24);
+      c.lineTo(b.x + hw * 0.94, b.baseY - 12);
+      c.quadraticCurveTo(b.x + hw * 0.9, b.baseY, b.x, b.baseY);
+      c.quadraticCurveTo(b.x - hw * 0.9, b.baseY, b.x - hw * 0.94, b.baseY - 12);
+      c.lineTo(b.x - hw, topBodyY + 24);
+      c.quadraticCurveTo(b.x - hw * 1.06, topBodyY + 10, b.x - hnw, topBodyY);
+    } else {
+      c.quadraticCurveTo(b.x + hw, topBodyY + 8, b.x + hw, topBodyY + 22);
+      c.lineTo(b.x + hw, b.baseY - 14);
+      c.quadraticCurveTo(b.x + hw, b.baseY, b.x, b.baseY);
+      c.quadraticCurveTo(b.x - hw, b.baseY, b.x - hw, b.baseY - 14);
+      c.lineTo(b.x - hw, topBodyY + 22);
+      c.quadraticCurveTo(b.x - hw, topBodyY + 8, b.x - hnw, topBodyY);
+    }
+    c.closePath();
+  }
+
+  // Fix 1 & Missing Layer:
+  // - Slim, bright honey-wood table strip at y=792..900 (~12% instead of 20% dark void!)
+  // - Bright sparkling translucent glass bottles
+  // - Cork REMOVED and lying visibly next to each open bottle
+  // - Glowing pulsing halo ring + bouncing downward arrow chevrons at every open bottle mouth!
+  // - High-contrast, distinct rhythmic color bands inside each bottle + dramatic cork-seal & rocket-pop explosion!
+  function drawForegroundCounterAndBottles() {
+    // Warm, bright honey-birch table counter (compact height!)
+    const shelfGrad = ctx.createLinearGradient(0, 792, 0, LH + 60);
+    shelfGrad.addColorStop(0, '#e9c496');
+    shelfGrad.addColorStop(0.14, '#d4a373');
+    shelfGrad.addColorStop(1, '#a9714b');
+    ctx.fillStyle = shelfGrad;
+    ctx.fillRect(-300, 792, LW + 600, 180);
+
+    // Bright top bevel edge
+    ctx.fillStyle = '#fae1bf';
+    ctx.fillRect(-300, 788, LW + 600, 8);
+
+    // Subtle glowing coasters under each bottle
+    for (const b of BOTTLES) {
+      ctx.fillStyle = 'rgba(255, 250, 235, 0.5)';
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.baseY + 3, 56 * b.scale, 13 * b.scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = b.rimColor;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+
+    for (const b of BOTTLES) {
+      const m = getBottleMetrics(b);
+      const wobAngle = Math.sin(worldTime * 24 + b.id) * b.wobble * 0.075;
+      const squashX = 1 + Math.sin(worldTime * 28 + b.id) * b.wobble * 0.065;
+      const squashY = 1 - Math.sin(worldTime * 28 + b.id) * b.wobble * 0.055;
+
+      // 1. Draw REMOVED cork resting on the bright table beside the bottle when open!
+      if (b.burstState === 'idle') {
+        ctx.save();
+        ctx.translate(b.corkX, b.corkY);
+        ctx.rotate(b.corkRot);
+        // Cork shadow on table
+        ctx.fillStyle = 'rgba(90, 50, 25, 0.25)';
+        ctx.beginPath(); ctx.ellipse(0, 9, 18, 5, -0.2, 0, Math.PI * 2); ctx.fill();
+        drawCorkShape(32 * b.scale, b.level >= 3);
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(b.x, b.baseY);
+      ctx.rotate(wobAngle);
+      ctx.scale(squashX, squashY);
+      ctx.translate(-b.x, -b.baseY);
+
+      // 2. Outer colorful aura glow (bright even when empty, blazing as layers accumulate!)
+      const topColor = b.layers.length > 0 ? b.layers[b.layers.length - 1].color : b.rimColor;
+      const glowR = m.w * (0.85 + m.fillRatio * 0.6);
+      const aura = ctx.createRadialGradient(b.x, b.baseY - m.h * 0.5, 8, b.x, b.baseY - m.h * 0.5, glowR);
+      aura.addColorStop(0, topColor);
+      aura.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.save();
+      ctx.globalAlpha = b.layers.length > 0
+        ? Math.min(0.75, 0.28 + m.fillRatio * 0.45 + b.glowEnergy * 0.22)
+        : 0.22;
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(b.x, b.baseY - m.h * 0.5, glowR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 3. Bright crystalline glass interior fill (never dark!)
+      drawBottleInteriorPath(ctx, b, m);
+      const glassG = ctx.createLinearGradient(b.x - m.w * 0.5, m.topY, b.x + m.w * 0.5, b.baseY);
+      glassG.addColorStop(0, 'rgba(255, 255, 255, 0.52)');
+      glassG.addColorStop(0.5, 'rgba(225, 248, 255, 0.36)');
+      glassG.addColorStop(1, 'rgba(255, 245, 230, 0.48)');
+      ctx.fillStyle = glassG;
+      ctx.fill();
+
+      // Dashed layer-slot guide lines on empty part of glass so kids see how many layers fit!
+      ctx.save();
+      drawBottleInteriorPath(ctx, b, m);
+      ctx.clip();
+      const layerH = (m.h + 4) / b.capacity;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 6]);
+      for (let slot = 1; slot < b.capacity; slot++) {
+        const sy = b.baseY - slot * layerH;
+        ctx.beginPath();
+        ctx.moveTo(b.x - m.w, sy);
+        ctx.lineTo(b.x + m.w, sy);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // 4. VIVID STACKED COLOR LAYERS INSIDE BOTTLE (瓶の中に色の層が目に見えて溜まる蓄積)
+      if (b.layers.length > 0) {
+        for (let idx = 0; idx < b.layers.length; idx++) {
+          const lay = b.layers[idx];
+          const bounceOffset = Math.sin(lay.appearBounce * Math.PI) * 7;
+          const yBot = b.baseY - idx * layerH + 2;
+          const yTop = b.baseY - (idx + 1) * layerH + bounceOffset;
+
+          // Rich vivid color band
+          ctx.fillStyle = lay.color;
+          ctx.beginPath();
+          ctx.moveTo(b.x - m.w, yBot);
+          ctx.lineTo(b.x - m.w, yTop);
+          for (let wx = -m.w; wx <= m.w; wx += 10) {
+            const wy = yTop + Math.sin(wx * 0.1 + worldTime * 6 + lay.seed) * 3.5;
+            ctx.lineTo(b.x + wx, wy);
+          }
+          ctx.lineTo(b.x + m.w, yBot);
+          ctx.closePath();
+          ctx.fill();
+
+          // Crisp bright separator crest between color bands so every layer stands out!
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          for (let wx = -m.w; wx <= m.w; wx += 10) {
+            const wy = yTop + Math.sin(wx * 0.1 + worldTime * 6 + lay.seed) * 3.5;
+            if (wx === -m.w) ctx.moveTo(b.x + wx, wy);
+            else ctx.lineTo(b.x + wx, wy);
+          }
+          ctx.stroke();
+
+          // Lively mini sound-faces & shapes squished inside each layer!
+          const midY = (yTop + yBot) * 0.5;
+          ctx.fillStyle = lay.accent;
+          for (let k = -1; k <= 1; k += 2) {
+            const sx = b.x + k * (m.w * 0.24) + Math.sin(worldTime * 4 + idx + k) * 3;
+            if (lay.shape === 'spiky') {
+              ctx.beginPath();
+              ctx.moveTo(sx, midY - 5); ctx.lineTo(sx + 5, midY + 4); ctx.lineTo(sx - 5, midY + 4);
+              ctx.closePath(); ctx.fill();
+            } else if (lay.shape === 'zigzag') {
+              ctx.fillRect(sx - 4, midY - 3, 8, 6);
+            } else {
+              ctx.beginPath(); ctx.arc(sx, midY, 4.2, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          // Cute squished eyes in center of layer singing inside the bottle!
+          ctx.fillStyle = 'rgba(34, 28, 53, 0.75)';
+          ctx.beginPath();
+          ctx.arc(b.x - 5, midY - 1, 2, 0, Math.PI * 2);
+          ctx.arc(b.x + 5, midY - 1, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      // 5. Crisp bright glass outline
+      drawBottleInteriorPath(ctx, b, m);
+      ctx.lineWidth = b.burstState === 'primed' ? 5.5 : 3.5;
+      ctx.strokeStyle = b.burstState === 'primed'
+        ? (Math.floor(worldTime * 25) % 2 ? '#ffffff' : '#ff4757')
+        : '#ffffff';
+      ctx.stroke();
+
+      // Shiny glass specular highlight
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(b.x - m.w * 0.33, m.topY + m.neckH + 12);
+      ctx.quadraticCurveTo(b.x - m.w * 0.4, b.baseY - m.h * 0.45, b.x - m.w * 0.27, b.baseY - 14);
+      ctx.stroke();
+
+      // 6. GLOWING OPEN MOUTH HALO RING & INVITING TARGET INDICATOR (Fix 1: 栓を外して口を光る輪で示しドラッグ先が絵で分かる)
+      const mouthActiveBoost = (activeDraggedCount > 0 ? 0.35 : 0) + b.mouthHover * 0.45;
+      const ringPulse = 1 + Math.sin(worldTime * 6 + b.id * 1.5) * 0.1 + mouthActiveBoost * 0.25;
+      const ringRx = m.neckW * 0.68 * ringPulse;
+      const ringRy = 10 * b.scale * ringPulse;
+
+      if (b.burstState === 'idle') {
+        ctx.save();
+        // Outer glowing halo ring around open mouth
+        ctx.shadowColor = '#fff3bf';
+        ctx.shadowBlur = 18 + mouthActiveBoost * 16;
+        ctx.strokeStyle = activeDraggedCount > 0 ? '#fff3bf' : b.rimColor;
+        ctx.lineWidth = 5 + mouthActiveBoost * 2.5;
+        ctx.beginPath();
+        ctx.ellipse(b.x, m.topY, ringRx, ringRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Darkened inner hole of the open mouth so it clearly looks WIDE OPEN
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = 'rgba(28, 32, 74, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(b.x, m.topY, m.neckW * 0.48, 6.5 * b.scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Inner bright white rim highlight
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(b.x, m.topY, m.neckW * 0.52, 7.2 * b.scale, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Animated bouncing arrow chevron pointing straight INTO the open bottle mouth!
+        const bob = Math.sin(worldTime * 7 + b.id) * 5;
+        const arrowAlpha = activeDraggedCount > 0 ? 0.98 : 0.72;
+        ctx.globalAlpha = arrowAlpha;
+        ctx.strokeStyle = '#fff3bf';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const ay = m.topY - 20 + bob;
+        ctx.beginPath();
+        ctx.moveTo(b.x - 11, ay - 8);
+        ctx.lineTo(b.x, ay + 2);
+        ctx.lineTo(b.x + 11, ay - 8);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // Closed lip collar during primed/popped
+        roundRectPath(ctx, b.x - m.neckW * 0.62, m.topY - 3, m.neckW * 1.24, 9, 4.5);
+        ctx.fillStyle = b.rimColor;
+        ctx.fill();
+      }
+
+      // Growth accumulation stars underneath the bottle
+      for (let lv = 0; lv < b.level; lv++) {
+        const sx = b.x - ((b.level - 1) * 18) * 0.5 + lv * 18;
+        const sy = b.baseY + 15;
+        drawMiniStar(sx, sy, 7.5, '#ff922b');
+        drawMiniStar(sx, sy, 4, '#fff3bf');
+      }
+
+      ctx.restore();
+
+      // Draw cork when sealed onto bottle ('primed') or rocketing through the sky ('popped')!
+      if (b.burstState === 'primed' || b.burstState === 'popped') {
+        ctx.save();
+        ctx.translate(b.corkX, b.corkY);
+        ctx.rotate(b.corkRot);
+        drawCorkShape(m.neckW * 0.85, b.level >= 3);
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawCorkShape(w, hasCrown) {
+    ctx.fillStyle = '#c98a4b';
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.52, -11);
+    ctx.lineTo(w * 0.52, -11);
+    ctx.lineTo(w * 0.4, 9);
+    ctx.lineTo(-w * 0.4, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#8c5828';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#e6b37a';
+    ctx.fillRect(-w * 0.52, -13, w * 1.04, 5);
+    if (hasCrown) {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.moveTo(-11, -13);
+      ctx.lineTo(-13, -22);
+      ctx.lineTo(-4, -17);
+      ctx.lineTo(0, -24);
+      ctx.lineTo(4, -17);
+      ctx.lineTo(13, -22);
+      ctx.lineTo(11, -13);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawMiniStar(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const ang = (i * Math.PI) / 5 - Math.PI * 0.5;
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const px = x + Math.cos(ang) * rad;
+      const py = y + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // ==================== SLIM, BRIGHT, COLORFUL COLLECTION BAND (Fix 2) ====================
+  // Fix 2: Slimmer, bright cream-pastel shelf bar; uncollected slots are clean light silhouettes,
+  // and collected items transform into LARGE, VIVID, MULTI-COLORED MINIATURE ILLUSTRATIONS!
+  function drawRichFurnitureIllustration(id, collected) {
+    if (!collected) {
+      // Soft light-lavender stamp silhouette on bright shelf
+      ctx.fillStyle = 'rgba(130, 120, 175, 0.24)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    ctx.save();
+    ctx.scale(1.22, 1.22); // Make collected picture big, bold & readable!
+    switch (id) {
+      case 0: // Colorful Bed with pillow & red polka blanket
+        ctx.fillStyle = '#8d5b4c';
+        ctx.fillRect(-16, -9, 4, 19);
+        ctx.fillRect(12, -4, 4, 14);
+        ctx.fillStyle = '#ffffff';
+        roundRectPath(ctx, -12, -5, 10, 7, 3); ctx.fill();
+        ctx.fillStyle = '#ff595e';
+        roundRectPath(ctx, -4, -3, 17, 10, 3); ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath(); ctx.arc(4, 2, 2.2, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 1: // Blue Sky Window with yellow crescent & purple curtains
+        roundRectPath(ctx, -13, -14, 26, 28, 4);
+        ctx.fillStyle = '#339af0'; ctx.fill();
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath(); ctx.arc(2, -4, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#7950f2';
+        ctx.fillRect(-14, -14, 5, 28);
+        ctx.fillRect(9, -14, 5, 28);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+        ctx.strokeRect(-13, -14, 26, 28);
+        break;
+
+      case 2: // Golden Moon Painting
+        roundRectPath(ctx, -14, -14, 28, 28, 4);
+        ctx.fillStyle = '#d08c60'; ctx.fill();
+        roundRectPath(ctx, -10, -10, 20, 20, 2);
+        ctx.fillStyle = '#1d3557'; ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#1d3557';
+        ctx.beginPath(); ctx.arc(3, -2, 5.5, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 3: // Pink & Yellow Flower Painting
+        ctx.strokeStyle = '#2b9348'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(0, 14); ctx.lineTo(0, 2); ctx.stroke();
+        for (let a = 0; a < 5; a++) {
+          const ang = (a * Math.PI * 2) / 5;
+          ctx.fillStyle = '#ff5d8f';
+          ctx.beginPath(); ctx.arc(Math.cos(ang) * 7, -3 + Math.sin(ang) * 7, 5, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, -3, 4.5, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 4: // Bookshelf packed with rainbow books
+        roundRectPath(ctx, -13, -15, 26, 30, 3);
+        ctx.fillStyle = '#8d5b4c'; ctx.fill();
+        ctx.fillStyle = '#ff595e'; ctx.fillRect(-10, -11, 5, 11);
+        ctx.fillStyle = '#ffd166'; ctx.fillRect(-4, -11, 5, 11);
+        ctx.fillStyle = '#4cc9f0'; ctx.fillRect(2, -11, 6, 11);
+        ctx.fillStyle = '#06d6a0'; ctx.fillRect(-10, 3, 7, 10);
+        ctx.fillStyle = '#c77dff'; ctx.fillRect(-1, 3, 9, 10);
+        break;
+
+      case 5: // Lush Potted Plant
+        ctx.fillStyle = '#e76f51';
+        ctx.beginPath();
+        ctx.moveTo(-8, 3); ctx.lineTo(8, 3); ctx.lineTo(6, 15); ctx.lineTo(-6, 15);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#2ec4b6';
+        ctx.beginPath(); ctx.ellipse(-7, -5, 5, 10, -0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#38b000';
+        ctx.beginPath(); ctx.ellipse(0, -8, 5, 11, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(7, -5, 5, 10, 0.45, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 6: // Glowing Orange & Yellow Ceiling Lamp
+        ctx.strokeStyle = '#6c757d'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(0, -7); ctx.stroke();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, 6, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff922b';
+        ctx.beginPath(); ctx.arc(0, 5, 14, Math.PI, 0); ctx.closePath(); ctx.fill();
+        break;
+
+      case 7: // Royal Purple & Gold Oval Rug
+        ctx.fillStyle = '#7950f2';
+        ctx.beginPath(); ctx.ellipse(0, 0, 16, 10, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#ffd43b'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.ellipse(0, 0, 10, 5.5, 0, 0, Math.PI * 2); ctx.stroke();
+        break;
+
+      case 8: // Golden Star Cushion
+        drawMiniStar(0, 0, 15, '#fcc419');
+        drawMiniStar(0, 0, 6, '#fff9db');
+        break;
+
+      case 9: // Pink Berry Cushion
+        ctx.fillStyle = '#ff4d6d';
+        ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffccd5';
+        ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 10: // Wooden Bedside Drawer Table
+        roundRectPath(ctx, -12, -12, 24, 24, 4);
+        ctx.fillStyle = '#b08968'; ctx.fill();
+        roundRectPath(ctx, -9, -8, 18, 9, 2);
+        ctx.fillStyle = '#ddb892'; ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, -3.5, 2.5, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 11: // Mint Kitchen Counter
+        roundRectPath(ctx, -15, -8, 30, 20, 3);
+        ctx.fillStyle = '#2ec4b6'; ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-16, -11, 32, 5);
+        ctx.fillStyle = '#cbf3f0';
+        ctx.fillRect(-11, -3, 9, 12);
+        ctx.fillRect(2, -3, 9, 12);
+        break;
+
+      case 12: // Saturn Planet Poster
+        roundRectPath(ctx, -11, -14, 22, 28, 3);
+        ctx.fillStyle = '#3b5bdb'; ctx.fill();
+        ctx.fillStyle = '#ffd43b';
+        ctx.beginPath(); ctx.arc(0, 0, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#63e6be'; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.ellipse(0, 0, 11, 4, -0.35, 0, Math.PI * 2); ctx.stroke();
+        break;
+
+      case 13: // Pink Teacup & Saucer
+        ctx.strokeStyle = '#ff4d6d'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.arc(9, 0, 5, -1.3, 1.3); ctx.stroke();
+        roundRectPath(ctx, -11, -7, 20, 15, 5);
+        ctx.fillStyle = '#ff758f'; ctx.fill();
+        ctx.fillStyle = '#ffb3c1';
+        ctx.fillRect(-14, 8, 26, 4);
+        break;
+
+      case 14: // Cute Teddy Bear Face
+        ctx.fillStyle = '#d49a6a';
+        ctx.beginPath(); ctx.arc(-9, -9, 5.5, 0, Math.PI * 2); ctx.arc(9, -9, 5.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(0, 1, 12.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fae1dd';
+        ctx.beginPath(); ctx.arc(0, 4, 5.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#3e2723';
+        ctx.beginPath(); ctx.arc(-4.5, -2, 2, 0, Math.PI * 2); ctx.arc(4.5, -2, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(0, 3, 2.3, 0, Math.PI * 2); ctx.fill();
+        break;
+
+      case 15: // Colorful Toy Blocks
+        ctx.fillStyle = '#4cc9f0'; ctx.fillRect(-13, 1, 12, 12);
+        ctx.fillStyle = '#06d6a0'; ctx.fillRect(1, 1, 12, 12);
+        ctx.fillStyle = '#ff595e';
+        ctx.beginPath(); ctx.moveTo(-10, 1); ctx.lineTo(0, -13); ctx.lineTo(10, 1); ctx.closePath(); ctx.fill();
+        break;
+
+      case 16: // Red Flower in Aqua Vase
+        ctx.fillStyle = '#ff4757';
+        ctx.beginPath(); ctx.arc(0, -8, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath(); ctx.arc(0, -8, 2.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#22b8cf';
+        ctx.beginPath(); ctx.arc(0, 6, 8.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(-4, -2, 8, 6);
+        break;
+
+      case 17: // Pair of Sky-Blue Slippers
+        ctx.fillStyle = '#339af0';
+        ctx.beginPath(); ctx.ellipse(-6.5, 1, 6, 11, 0.15, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(6.5, 1, 6, 11, -0.15, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(-6.5, -3, 3.5, 0, Math.PI * 2); ctx.arc(6.5, -3, 3.5, 0, Math.PI * 2); ctx.fill();
+        break;
+    }
+    ctx.restore();
+  }
+
+  function drawTopCollectionShelf() {
+    // Slim, bright cream-gold display ribbon across the top (height 52px instead of dark bulky 76px)
+    const barG = ctx.createLinearGradient(0, 5, 0, 57);
+    barG.addColorStop(0, '#fff9ec');
+    barG.addColorStop(1, '#f3e4ff');
+    roundRectPath(ctx, 12, 5, 1184, 52, 26);
+    ctx.fillStyle = barG;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ffd166';
+    ctx.stroke();
+
+    const allCollected = FURNITURE.every(f => f.collected);
+
+    for (const furn of FURNITURE) {
+      const slot = getCollectionSlotCenter(furn.id);
+      const pop = (furn.collected ? 1.06 : 0.94) + Math.sin(Math.min(1, furn.plaquePop) * Math.PI) * 0.36;
+      const rainbowShift = allCollected ? Math.sin(worldTime * 5 + furn.id * 0.4) * 3 : 0;
+
+      ctx.save();
+      ctx.translate(slot.x, slot.y + rainbowShift);
+      ctx.scale(pop, pop);
+
+      if (furn.collected) {
+        // Bright sunny badge behind collected full-color illustration!
+        roundRectPath(ctx, -26, -21, 52, 42, 13);
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = furn.color;
+        ctx.shadowBlur = 10;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = furn.color;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      } else {
+        roundRectPath(ctx, -21, -17, 42, 34, 10);
+        ctx.fillStyle = 'rgba(190, 180, 225, 0.25)';
+        ctx.fill();
+      }
+
+      drawRichFurnitureIllustration(furn.id, furn.collected);
+      ctx.restore();
+    }
+
+    // Bright Sound ON/OFF picture button on top-right
+    ctx.save();
+    ctx.translate(1236, 31);
+    ctx.fillStyle = '#fff9ec';
+    ctx.beginPath(); ctx.arc(0, 0, 25, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = soundEnabled ? '#ff922b' : '#adb5bd';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = soundEnabled ? '#ff922b' : '#adb5bd';
+    ctx.beginPath();
+    ctx.moveTo(-11, -5); ctx.lineTo(-4, -5); ctx.lineTo(3, -11);
+    ctx.lineTo(3, 11); ctx.lineTo(-4, 5); ctx.lineTo(-11, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (soundEnabled) {
+      ctx.strokeStyle = '#ff922b'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(4, 0, 6.5, -0.8, 0.8); ctx.stroke();
+      ctx.beginPath(); ctx.arc(4, 0, 11, -0.8, 0.8); ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ff595e'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(-10, -10); ctx.lineTo(12, 12); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawEffects() {
+    // Festive flash during Grand Chorus pop
+    if (chorusFlashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 245, 200, ${chorusFlashAlpha})`;
+      ctx.fillRect(-200, -200, LW + 400, LH + 400);
+    }
+
+    // Grand Chorus expanding rainbow sound waves
+    for (const w of chorusWaves) {
+      if (w.delay > 0) continue;
+      ctx.save();
+      ctx.globalAlpha = w.alpha * 0.75;
+      ctx.strokeStyle = w.color;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Chorus fountain singing blobs shooting out of popped bottles!
+    for (const cf of chorusFountains) {
+      if (cf.delay > 0) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, cf.life * 1.3));
+      ctx.translate(cf.x, cf.y);
+      drawSoundBlobShape(ctx, cf.shape, cf.r, cf.phase);
+      ctx.fillStyle = cf.color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      // Happy singing mouth
+      ctx.fillStyle = '#221c35';
+      ctx.beginPath(); ctx.arc(0, 2, cf.r * 0.28, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Sparkles & musical notes
+    for (const pt of particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, pt.life);
+      if (pt.kind === 'note') {
+        ctx.fillStyle = pt.color;
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.r * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(pt.x + pt.r * 0.7, pt.y);
+        ctx.lineTo(pt.x + pt.r * 0.7, pt.y - pt.r * 2.4);
+        ctx.lineTo(pt.x + pt.r * 1.9, pt.y - pt.r * 1.9);
+        ctx.stroke();
+      } else {
+        drawMiniStar(pt.x, pt.y, pt.r, pt.color);
+      }
+      ctx.restore();
+    }
+
+    // Flying collection stars from shaken furniture to top shelf
+    for (const st of flyingCollectionStars) {
+      if (st.t <= 0) continue;
+      ctx.save();
+      ctx.translate(st.x, st.y);
+      drawMiniStar(0, 0, 22, st.color);
+      drawRichFurnitureIllustration(st.furn.id, true);
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+
+    const houseSh = getShakeOffset(99, 0);
+    ctx.save();
+    ctx.translate(viewOffsetX + houseSh.dx * viewScale, viewOffsetY + houseSh.dy * viewScale);
+    ctx.scale(viewScale, viewScale);
+
+    drawRoomBackground();
+    drawAllFurnitureAndSleeper();
+    drawSoundEmitters();
+
+    // Subtle ambient stage tint over the room interior
+    const { stageIdx } = getCurrentStageInfo();
+    ctx.fillStyle = STAGES[stageIdx].roomTint;
+    ctx.fillRect(-200, 60, LW + 400, 728);
+
+    drawResonanceChains();
+    drawForegroundCounterAndBottles();
+    drawSoundBlobs();
+    drawTopCollectionShelf();
+    drawEffects();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
+    lastTimestamp = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
