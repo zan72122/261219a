@@ -1,0 +1,2215 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>だんだん ちいさく なる いえ</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1b2438;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let W = 1180, H = 820, DPR = 1;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    updateLayoutAnchors();
+  }
+
+  // --- Deterministic PRNG (mulberry32) for stable meadow flowers/tufts ---
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // --- Gentle Procedural WebAudio Synthesizer ---
+  const SFX = {
+    ctx: null,
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+    pickup(isBig) {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = isBig ? 'triangle' : 'sine';
+      o.frequency.setValueAtTime(isBig ? 250 : 410, t);
+      o.frequency.exponentialRampToValueAtTime(isBig ? 380 : 600, t + 0.09);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.12);
+    },
+    swallow(houseScale, isBig) {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime;
+      const pitchMul = 1 + (1.15 - houseScale) * 1.1;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      const base = (isBig ? 200 : 300) * pitchMul;
+      o.frequency.setValueAtTime(base * 1.25, t);
+      o.frequency.exponentialRampToValueAtTime(base * 0.52, t + 0.11);
+      o.frequency.exponentialRampToValueAtTime(base * 1.5, t + 0.24);
+      g.gain.setValueAtTime(0.15, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.27);
+    },
+    chainNote(idx) {
+      if (!this.ctx) return;
+      const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const freq = notes[idx % notes.length];
+      const t = this.ctx.currentTime;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.07, t + 0.18);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.21);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.22);
+    },
+    shrinkStep(houseScale) {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime + 0.07;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'triangle';
+      const f = 320 + (1.15 - houseScale) * 440;
+      o.frequency.setValueAtTime(f * 1.15, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.65, t + 0.19);
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.21);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.22);
+    },
+    crowdStep() {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime + 0.12;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(140, t);
+      o.frequency.exponentialRampToValueAtTime(85, t + 0.13);
+      g.gain.setValueAtTime(0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.16);
+    },
+    softBump() {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(135, t);
+      o.frequency.exponentialRampToValueAtTime(66, t + 0.14);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      o.connect(g); g.connect(this.ctx.destination);
+      o.start(t); o.stop(t + 0.17);
+    },
+    climaxHush() {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime;
+      [261.63, 329.63, 392.0, 523.25].forEach((f, i) => {
+        const o = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f, t + i * 0.08);
+        g.gain.setValueAtTime(0.001, t + i * 0.08);
+        g.gain.linearRampToValueAtTime(0.055, t + i * 0.08 + 0.25);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 2.3);
+        o.connect(g); g.connect(this.ctx.destination);
+        o.start(t + i * 0.08); o.stop(t + 2.4);
+      });
+    }
+  };
+
+  // --- Vector Helper Utilities ---
+  function rRect(c, x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+  function circ(c, x, y, r) {
+    c.beginPath();
+    c.arc(x, y, Math.max(0.1, r), 0, Math.PI * 2);
+  }
+  function elli(c, x, y, rx, ry, rot = 0) {
+    c.beginPath();
+    c.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), rot, 0, Math.PI * 2);
+  }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function lerpRGB(c1, c2, t) {
+    return `rgb(${Math.round(lerp(c1[0], c2[0], t))},${Math.round(lerp(c1[1], c2[1], t))},${Math.round(lerp(c1[2], c2[2], t))})`;
+  }
+
+  // --- Catalog: 24 Furniture + 10 Animals + 18 Decorations = 52 Unique Items ---
+  // Scaled generously (1.35x - 1.95x) so items & animals look big, chunky, and towering!
+  const CATALOG = [
+    // 24 Furniture & Household Items (家具・物: 24種)
+    { id: 'sofa',          cat: 'furniture', h: 'mid',  isBig: true,  size: 1.72 },
+    { id: 'table',         cat: 'furniture', h: 'mid',  isBig: false, size: 1.50 },
+    { id: 'chair',         cat: 'furniture', h: 'low',  isBig: false, size: 1.42 },
+    { id: 'bed',           cat: 'furniture', h: 'mid',  isBig: true,  size: 1.74 },
+    { id: 'wardrobe',      cat: 'furniture', h: 'tall', isBig: true,  size: 1.78 },
+    { id: 'fridge',        cat: 'furniture', h: 'tall', isBig: true,  size: 1.74 },
+    { id: 'washer',        cat: 'furniture', h: 'mid',  isBig: false, size: 1.52 },
+    { id: 'bathtub',       cat: 'furniture', h: 'mid',  isBig: true,  size: 1.72 },
+    { id: 'piano',         cat: 'furniture', h: 'tall', isBig: true,  size: 1.80 },
+    { id: 'tv',            cat: 'furniture', h: 'mid',  isBig: false, size: 1.48 },
+    { id: 'bookshelf',     cat: 'furniture', h: 'tall', isBig: true,  size: 1.76 },
+    { id: 'lamp',          cat: 'furniture', h: 'tall', isBig: false, size: 1.56 },
+    { id: 'clock',         cat: 'furniture', h: 'tall', isBig: true,  size: 1.76 },
+    { id: 'stove',         cat: 'furniture', h: 'mid',  isBig: false, size: 1.52 },
+    { id: 'teapot',        cat: 'furniture', h: 'low',  isBig: false, size: 1.38 },
+    { id: 'train',         cat: 'furniture', h: 'low',  isBig: false, size: 1.44 },
+    { id: 'tricycle',      cat: 'furniture', h: 'low',  isBig: false, size: 1.46 },
+    { id: 'rockinghorse',  cat: 'furniture', h: 'mid',  isBig: false, size: 1.52 },
+    { id: 'umbrellastand', cat: 'furniture', h: 'mid',  isBig: false, size: 1.44 },
+    { id: 'chest',         cat: 'furniture', h: 'low',  isBig: false, size: 1.46 },
+    { id: 'beanbag',       cat: 'furniture', h: 'low',  isBig: false, size: 1.48 },
+    { id: 'crib',          cat: 'furniture', h: 'mid',  isBig: false, size: 1.54 },
+    { id: 'globe',         cat: 'furniture', h: 'low',  isBig: false, size: 1.40 },
+    { id: 'vacuum',        cat: 'furniture', h: 'low',  isBig: false, size: 1.44 },
+
+    // 10 Animals (動物: 10体)
+    { id: 'cat',           cat: 'animal',    h: 'low',  isBig: false, size: 1.48 },
+    { id: 'dog',           cat: 'animal',    h: 'low',  isBig: false, size: 1.54 },
+    { id: 'rabbit',        cat: 'animal',    h: 'low',  isBig: false, size: 1.45 },
+    { id: 'bear',          cat: 'animal',    h: 'tall', isBig: true,  size: 1.88 },
+    { id: 'elephant',      cat: 'animal',    h: 'tall', isBig: true,  size: 1.94 },
+    { id: 'giraffe',       cat: 'animal',    h: 'tall', isBig: true,  size: 1.96 },
+    { id: 'penguin',       cat: 'animal',    h: 'low',  isBig: false, size: 1.44 },
+    { id: 'sheep',         cat: 'animal',    h: 'mid',  isBig: false, size: 1.58 },
+    { id: 'hippo',         cat: 'animal',    h: 'tall', isBig: true,  size: 1.86 },
+    { id: 'fox',           cat: 'animal',    h: 'low',  isBig: false, size: 1.50 },
+
+    // 18 Decorations (飾り: 18個)
+    { id: 'sunflower',     cat: 'deco',      h: 'mid',  isBig: false, size: 1.46 },
+    { id: 'cactus',        cat: 'deco',      h: 'low',  isBig: false, size: 1.42 },
+    { id: 'wreath',        cat: 'deco',      h: 'low',  isBig: false, size: 1.40 },
+    { id: 'balloons',      cat: 'deco',      h: 'tall', isBig: false, size: 1.56 },
+    { id: 'starcushion',   cat: 'deco',      h: 'low',  isBig: false, size: 1.42 },
+    { id: 'painting',      cat: 'deco',      h: 'low',  isBig: false, size: 1.44 },
+    { id: 'snowglobe',     cat: 'deco',      h: 'low',  isBig: false, size: 1.40 },
+    { id: 'cake',          cat: 'deco',      h: 'low',  isBig: false, size: 1.44 },
+    { id: 'musicbox',      cat: 'deco',      h: 'low',  isBig: false, size: 1.40 },
+    { id: 'lantern',       cat: 'deco',      h: 'mid',  isBig: false, size: 1.46 },
+    { id: 'doll',          cat: 'deco',      h: 'low',  isBig: false, size: 1.42 },
+    { id: 'blocks',        cat: 'deco',      h: 'low',  isBig: false, size: 1.42 },
+    { id: 'fishbowl',      cat: 'deco',      h: 'low',  isBig: false, size: 1.42 },
+    { id: 'giftbox',       cat: 'deco',      h: 'low',  isBig: false, size: 1.44 },
+    { id: 'pinwheel',      cat: 'deco',      h: 'mid',  isBig: false, size: 1.46 },
+    { id: 'teddy',         cat: 'deco',      h: 'low',  isBig: false, size: 1.44 },
+    { id: 'rug',           cat: 'deco',      h: 'low',  isBig: false, size: 1.48 },
+    { id: 'strawberries',  cat: 'deco',      h: 'low',  isBig: false, size: 1.42 }
+  ];
+  const CATALOG_MAP = {};
+  CATALOG.forEach(item => { CATALOG_MAP[item.id] = item; });
+
+  // Approximate visual center height per item for ribbon centering & hitboxes
+  function getItemVisualHeight(id) {
+    const spec = CATALOG_MAP[id];
+    if (!spec) return 36;
+    if (id === 'giraffe') return 102;
+    if (spec.h === 'tall') return 76;
+    if (spec.h === 'mid') return 46;
+    return 32;
+  }
+
+  // --- Picture-Book Vector Renderer for All 52 Items ---
+  function drawEyes(c, x1, x2, y, r, blink, lookDir = 0) {
+    if (blink > 0.55) {
+      c.strokeStyle = '#2b211e';
+      c.lineWidth = 2.2;
+      c.lineCap = 'round';
+      [x1, x2].forEach(ex => {
+        c.beginPath();
+        c.arc(ex, y, r * 1.05, 0.15 * Math.PI, 0.85 * Math.PI);
+        c.stroke();
+      });
+    } else {
+      c.fillStyle = '#241c1a';
+      [x1, x2].forEach(ex => {
+        circ(c, ex + lookDir * 1.4, y, r);
+        c.fill();
+        c.fillStyle = '#ffffff';
+        circ(c, ex + lookDir * 1.4 - r * 0.32, y - r * 0.32, r * 0.38);
+        c.fill();
+        c.fillStyle = '#241c1a';
+      });
+    }
+  }
+
+  function drawItemGraphic(c, id, time, st, nightFactor) {
+    const blink = st ? st.blink : 0;
+    const breathe = st ? Math.sin(time * st.bSpeed + st.bPhase) : 0;
+    const twitch = st ? Math.sin(time * 5.5 + st.bPhase * 2) * st.twitchAmt : 0;
+    const look = st ? st.lookDir : 0;
+
+    c.save();
+    if (CATALOG_MAP[id] && CATALOG_MAP[id].cat === 'animal') {
+      c.scale(1 - breathe * 0.026, 1 + breathe * 0.038);
+    }
+
+    switch (id) {
+      // ==================== 10 ANIMALS ====================
+      case 'cat': {
+        c.strokeStyle = '#e6833a'; c.lineWidth = 6; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(14, -12);
+        c.quadraticCurveTo(30 + twitch * 6, -24, 24 + twitch * 8, -38); c.stroke();
+        c.fillStyle = '#f29449'; elli(c, 0, -18, 17, 16); c.fill();
+        c.fillStyle = '#fde2c4'; elli(c, 0, -15, 9, 10); c.fill();
+        c.fillStyle = '#f29449'; circ(c, 0, -37, 14); c.fill();
+        c.beginPath(); c.moveTo(-12, -45); c.lineTo(-15 - twitch * 2, -59); c.lineTo(-3, -49); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(12, -45); c.lineTo(15 + twitch * 2, -59); c.lineTo(3, -49); c.closePath(); c.fill();
+        c.fillStyle = '#f7a8b8';
+        c.beginPath(); c.moveTo(-10, -46); c.lineTo(-12, -55); c.lineTo(-5, -49); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(10, -46); c.lineTo(12, -55); c.lineTo(5, -49); c.closePath(); c.fill();
+        c.strokeStyle = '#c96522'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(0, -49); c.lineTo(0, -44); c.stroke();
+        drawEyes(c, -5.5, 5.5, -38, 2.4, blink, look);
+        c.fillStyle = '#e86f88'; circ(c, 0, -34, 2.2); c.fill();
+        c.strokeStyle = '#6e473b'; c.lineWidth = 1.3;
+        [-1, 1].forEach(s => {
+          c.beginPath(); c.moveTo(s * 8, -35); c.lineTo(s * 18, -37);
+          c.moveTo(s * 8, -33); c.lineTo(s * 18, -32); c.stroke();
+        });
+        break;
+      }
+      case 'dog': {
+        c.strokeStyle = '#c98a55'; c.lineWidth = 6; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(16, -16); c.quadraticCurveTo(28, -28 + twitch * 8, 25, -36); c.stroke();
+        c.fillStyle = '#dfa069'; elli(c, 0, -20, 19, 17); c.fill();
+        c.fillStyle = '#fff3e2'; elli(c, 0, -17, 11, 11); c.fill();
+        c.strokeStyle = '#d94c4c'; c.lineWidth = 4;
+        c.beginPath(); c.moveTo(-11, -29); c.quadraticCurveTo(0, -26, 11, -29); c.stroke();
+        c.fillStyle = '#f5cb42'; circ(c, 0, -26, 3); c.fill();
+        c.fillStyle = '#9c6234';
+        elli(c, -15, -39, 6, 12, 0.25 + twitch * 0.1); c.fill();
+        elli(c, 15, -39, 6, 12, -0.25 - twitch * 0.1); c.fill();
+        c.fillStyle = '#dfa069'; circ(c, 0, -41, 15); c.fill();
+        c.fillStyle = '#fff3e2'; elli(c, 0, -37, 9, 7); c.fill();
+        drawEyes(c, -6, 6, -43, 2.6, blink, look);
+        c.fillStyle = '#362620'; elli(c, 0, -38, 4, 3); c.fill();
+        break;
+      }
+      case 'rabbit': {
+        c.fillStyle = '#f4eff2'; circ(c, 14, -10, 6); c.fill();
+        c.fillStyle = '#ffffff';
+        elli(c, -6, -59, 5, 16, -0.08 + twitch * 0.12); c.fill();
+        elli(c, 6, -59, 5, 16, 0.08 - twitch * 0.12); c.fill();
+        c.fillStyle = '#f9b8c8';
+        elli(c, -6, -59, 2.6, 11, -0.08 + twitch * 0.12); c.fill();
+        elli(c, 6, -59, 2.6, 11, 0.08 - twitch * 0.12); c.fill();
+        c.fillStyle = '#ffffff';
+        elli(c, 0, -17, 16, 15); c.fill();
+        circ(c, 0, -37, 13.5); c.fill();
+        c.strokeStyle = '#d8ced4'; c.lineWidth = 1.4;
+        circ(c, 0, -37, 13.5); c.stroke();
+        c.fillStyle = '#ffd1dc';
+        elli(c, -8, -34, 3.2, 2); c.fill(); elli(c, 8, -34, 3.2, 2); c.fill();
+        drawEyes(c, -5.5, 5.5, -38, 2.4, blink, look);
+        c.fillStyle = '#f07894'; circ(c, 0, -34, 2.2); c.fill();
+        break;
+      }
+      case 'bear': {
+        c.fillStyle = '#7d4e2d';
+        circ(c, -16, -74, 8); c.fill(); circ(c, 16, -74, 8); c.fill();
+        c.fillStyle = '#b57b50';
+        circ(c, -16, -74, 4.2); c.fill(); circ(c, 16, -74, 4.2); c.fill();
+        c.fillStyle = '#7d4e2d';
+        elli(c, -14, -8, 10, 8); c.fill(); elli(c, 14, -8, 10, 8); c.fill();
+        elli(c, 0, -32, 29, 28); c.fill();
+        c.fillStyle = '#c99366'; elli(c, 0, -29, 17, 18); c.fill();
+        c.fillStyle = '#704426';
+        elli(c, -26, -34, 8, 15, 0.3); c.fill(); elli(c, 26, -34, 8, 15, -0.3); c.fill();
+        c.fillStyle = '#875532'; circ(c, 0, -61, 20); c.fill();
+        c.fillStyle = '#dfc1a2'; elli(c, 0, -56, 10, 8); c.fill();
+        drawEyes(c, -7.5, 7.5, -64, 2.9, blink, look);
+        c.fillStyle = '#2e1d14'; elli(c, 0, -58, 4.8, 3.4); c.fill();
+        break;
+      }
+      case 'elephant': {
+        c.fillStyle = '#7c8da6';
+        elli(c, -28, -55, 15, 20, -0.18 - twitch * 0.08); c.fill();
+        elli(c, 28, -55, 15, 20, 0.18 + twitch * 0.08); c.fill();
+        c.fillStyle = '#d4a9b8';
+        elli(c, -27, -55, 9, 13, -0.18); c.fill();
+        elli(c, 27, -55, 9, 13, 0.18); c.fill();
+        c.fillStyle = '#8e9fb8';
+        rRect(c, -24, -22, 14, 22, 5); c.fill();
+        rRect(c, 10, -22, 14, 22, 5); c.fill();
+        elli(c, 0, -34, 31, 25); c.fill();
+        c.fillStyle = '#96a7c2'; circ(c, 0, -57, 21); c.fill();
+        drawEyes(c, -9, 9, -60, 2.9, blink, look);
+        c.fillStyle = '#fffdf5';
+        c.beginPath(); c.moveTo(-9, -47); c.quadraticCurveTo(-15, -39, -11, -36); c.lineTo(-6, -45); c.fill();
+        c.beginPath(); c.moveTo(9, -47); c.quadraticCurveTo(15, -39, 11, -36); c.lineTo(6, -45); c.fill();
+        c.strokeStyle = '#8e9fb8'; c.lineWidth = 10; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(0, -51);
+        c.quadraticCurveTo(2, -33, 10 + twitch * 5, -28); c.stroke();
+        break;
+      }
+      case 'giraffe': {
+        c.strokeStyle = '#e8b343'; c.lineWidth = 6; c.lineCap = 'round';
+        [-11, -4, 4, 11].forEach(lx => {
+          c.beginPath(); c.moveTo(lx, -22); c.lineTo(lx, -2); c.stroke();
+        });
+        c.fillStyle = '#f5c451'; elli(c, 0, -27, 20, 14); c.fill();
+        c.beginPath(); c.moveTo(-8, -34); c.lineTo(-5, -80); c.lineTo(6, -80); c.lineTo(9, -34); c.closePath(); c.fill();
+        c.fillStyle = '#b36b2c';
+        [[-7, -27, 4], [5, -24, 4.5], [1, -46, 3.5], [-2, -60, 3.5], [2, -71, 3]].forEach(s => {
+          circ(c, s[0], s[1], s[2]); c.fill();
+        });
+        c.strokeStyle = '#b36b2c'; c.lineWidth = 3;
+        c.beginPath(); c.moveTo(-5, -94); c.lineTo(-7, -104); c.moveTo(5, -94); c.lineTo(7, -104); c.stroke();
+        c.fillStyle = '#8c4d19'; circ(c, -7, -105, 3); c.fill(); circ(c, 7, -105, 3); c.fill();
+        c.fillStyle = '#f5c451';
+        elli(c, -14, -88, 6, 3.2, -0.3); c.fill(); elli(c, 14, -88, 6, 3.2, 0.3); c.fill();
+        circ(c, 0, -86, 13); c.fill();
+        c.fillStyle = '#fbe0a2'; elli(c, 0, -81, 9, 6); c.fill();
+        drawEyes(c, -5.5, 5.5, -88, 2.5, blink, look);
+        c.fillStyle = '#8c4d19'; circ(c, -3, -81, 1.4); c.fill(); circ(c, 3, -81, 1.4); c.fill();
+        break;
+      }
+      case 'penguin': {
+        c.fillStyle = '#f59b23';
+        elli(c, -7, -3, 6, 3.2); c.fill(); elli(c, 7, -3, 6, 3.2); c.fill();
+        c.fillStyle = '#2d3b52';
+        elli(c, -17, -23, 5, 12, 0.25 + twitch * 0.12); c.fill();
+        elli(c, 17, -23, 5, 12, -0.25 - twitch * 0.12); c.fill();
+        elli(c, 0, -25, 16, 22); c.fill();
+        c.fillStyle = '#ffffff'; elli(c, 0, -21, 11, 16); c.fill();
+        drawEyes(c, -5.5, 5.5, -34, 2.3, blink, look);
+        c.fillStyle = '#ffb02e';
+        c.beginPath(); c.moveTo(-4.5, -30); c.lineTo(4.5, -30); c.lineTo(0, -25); c.closePath(); c.fill();
+        break;
+      }
+      case 'sheep': {
+        c.strokeStyle = '#3d3330'; c.lineWidth = 5; c.lineCap = 'round';
+        [-10, -4, 4, 10].forEach(lx => { c.beginPath(); c.moveTo(lx, -14); c.lineTo(lx, -2); c.stroke(); });
+        c.fillStyle = '#fbf9f5';
+        [[-14,-24,11],[14,-24,11],[-10,-37,11],[10,-37,11],[0,-19,13],[0,-40,12],[0,-29,16]].forEach(p => {
+          circ(c, p[0], p[1], p[2]); c.fill();
+        });
+        c.fillStyle = '#4a3e3a';
+        elli(c, -14, -36, 6, 3.5, -0.3); c.fill(); elli(c, 14, -36, 6, 3.5, 0.3); c.fill();
+        elli(c, 0, -34, 10.5, 11.5); c.fill();
+        c.fillStyle = '#ffffff';
+        circ(c, -4, -45, 5.5); c.fill(); circ(c, 4, -45, 5.5); c.fill(); circ(c, 0, -47, 6); c.fill();
+        if (blink > 0.55) {
+          c.strokeStyle = '#fff5eb'; c.lineWidth = 2;
+          [-4.5, 4.5].forEach(ex => { c.beginPath(); c.arc(ex, -35, 2.3, 0.1*Math.PI, 0.9*Math.PI); c.stroke(); });
+        } else {
+          c.fillStyle = '#ffffff'; circ(c, -4.5, -35, 2.6); c.fill(); circ(c, 4.5, -35, 2.6); c.fill();
+          c.fillStyle = '#1b1412'; circ(c, -4.5 + look, -35, 1.5); c.fill(); circ(c, 4.5 + look, -35, 1.5); c.fill();
+        }
+        break;
+      }
+      case 'hippo': {
+        c.fillStyle = '#9e7b9b';
+        rRect(c, -23, -18, 13, 18, 5); c.fill(); rRect(c, 10, -18, 13, 18, 5); c.fill();
+        elli(c, 0, -31, 30, 23); c.fill();
+        circ(c, -15, -67, 5.5); c.fill(); circ(c, 15, -67, 5.5); c.fill();
+        c.fillStyle = '#e0b3cf'; circ(c, -15, -67, 2.8); c.fill(); circ(c, 15, -67, 2.8); c.fill();
+        c.fillStyle = '#ad88aa'; circ(c, 0, -54, 18); c.fill();
+        drawEyes(c, -7.5, 7.5, -59, 2.6, blink, look);
+        c.fillStyle = '#cfa8cc'; elli(c, 0, -46, 19, 11); c.fill();
+        c.fillStyle = '#6e4f6b';
+        elli(c, -7, -47, 2.6, 3.4); c.fill(); elli(c, 7, -47, 2.6, 3.4); c.fill();
+        break;
+      }
+      case 'fox': {
+        c.fillStyle = '#e0622b';
+        elli(c, 18, -16, 13, 7, -0.45 + twitch * 0.12); c.fill();
+        c.fillStyle = '#fff9f0';
+        circ(c, 27, -21, 5.5); c.fill();
+        c.fillStyle = '#e86a33'; elli(c, 0, -18, 16, 15); c.fill();
+        c.fillStyle = '#fff8ee'; elli(c, 0, -17, 9, 10); c.fill();
+        c.fillStyle = '#e86a33';
+        c.beginPath(); c.moveTo(-13, -43); c.lineTo(-16, -59); c.lineTo(-3, -48); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(13, -43); c.lineTo(16, -59); c.lineTo(3, -48); c.closePath(); c.fill();
+        c.fillStyle = '#3b251e';
+        c.beginPath(); c.moveTo(-13, -51); c.lineTo(-16, -59); c.lineTo(-8, -53); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(13, -51); c.lineTo(16, -59); c.lineTo(8, -53); c.closePath(); c.fill();
+        c.fillStyle = '#e86a33'; elli(c, 0, -37, 15, 13); c.fill();
+        c.fillStyle = '#fff8ee';
+        elli(c, -8, -33, 8, 6); c.fill(); elli(c, 8, -33, 8, 6); c.fill();
+        drawEyes(c, -5.8, 5.8, -38, 2.3, blink, look);
+        c.fillStyle = '#261a16'; circ(c, 0, -32, 2.5); c.fill();
+        break;
+      }
+
+      // ==================== 24 FURNITURE & HOUSEHOLD ITEMS ====================
+      case 'sofa': {
+        c.fillStyle = '#734426';
+        rRect(c, -30, -7, 6, 7, 2); c.fill(); rRect(c, 24, -7, 6, 7, 2); c.fill();
+        c.fillStyle = '#c9404b'; rRect(c, -32, -46, 64, 30, 12); c.fill();
+        c.fillStyle = '#de525d';
+        rRect(c, -36, -33, 13, 27, 6); c.fill();
+        rRect(c, 23, -33, 13, 27, 6); c.fill();
+        rRect(c, -25, -24, 50, 18, 6); c.fill();
+        c.strokeStyle = '#a62d37'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(0, -44); c.lineTo(0, -7); c.stroke();
+        c.fillStyle = '#f7c948'; rRect(c, -22, -36, 13, 13, 4); c.fill();
+        c.fillStyle = '#5bc0be'; rRect(c, 10, -36, 13, 13, 4); c.fill();
+        break;
+      }
+      case 'table': {
+        c.fillStyle = '#8f5932';
+        rRect(c, -24, -30, 6, 30, 2); c.fill(); rRect(c, 18, -30, 6, 30, 2); c.fill();
+        c.fillStyle = '#734424';
+        rRect(c, -18, -26, 5, 23, 2); c.fill(); rRect(c, 13, -26, 5, 23, 2); c.fill();
+        c.fillStyle = '#c27e46'; elli(c, 0, -31, 31, 9); c.fill();
+        c.fillStyle = '#d9965b'; elli(c, 0, -33, 29, 7.5); c.fill();
+        break;
+      }
+      case 'chair': {
+        c.strokeStyle = '#9e6236'; c.lineWidth = 4.5; c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(-11, -2); c.lineTo(-11, -44);
+        c.moveTo(11, -2); c.lineTo(11, -20);
+        c.moveTo(9, -20); c.lineTo(9, -44);
+        c.moveTo(-11, -42); c.lineTo(9, -42);
+        c.moveTo(-11, -32); c.lineTo(9, -32);
+        c.stroke();
+        c.fillStyle = '#e05a47'; rRect(c, -14, -23, 28, 6, 3); c.fill();
+        break;
+      }
+      case 'bed': {
+        c.fillStyle = '#8a5530';
+        rRect(c, -36, -44, 8, 44, 3); c.fill();
+        rRect(c, 28, -30, 8, 30, 3); c.fill();
+        rRect(c, -32, -16, 64, 10, 2); c.fill();
+        c.fillStyle = '#fff9f0'; rRect(c, -29, -27, 58, 13, 5); c.fill();
+        elli(c, -19, -30, 9, 5); c.fill();
+        c.fillStyle = '#5694d6'; rRect(c, -10, -28, 40, 15, 5); c.fill();
+        c.strokeStyle = '#8ec0f5'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(3, -28); c.lineTo(3, -13); c.moveTo(16, -28); c.lineTo(16, -13); c.stroke();
+        break;
+      }
+      case 'wardrobe': {
+        c.fillStyle = '#6e3f24';
+        rRect(c, -24, -76, 48, 72, 4); c.fill();
+        rRect(c, -27, -80, 54, 7, 3); c.fill();
+        rRect(c, -22, -5, 6, 5, 1); c.fill(); rRect(c, 16, -5, 6, 5, 1); c.fill();
+        c.fillStyle = '#8c5330';
+        rRect(c, -20, -71, 18, 62, 2); c.fill();
+        rRect(c, 2, -71, 18, 62, 2); c.fill();
+        c.fillStyle = '#f5c84c';
+        circ(c, -5, -40, 2.5); c.fill(); circ(c, 5, -40, 2.5); c.fill();
+        break;
+      }
+      case 'fridge': {
+        c.fillStyle = '#7ad1c2'; rRect(c, -22, -74, 44, 72, 8); c.fill();
+        c.strokeStyle = '#4ea394'; c.lineWidth = 2.5;
+        c.beginPath(); c.moveTo(-22, -46); c.lineTo(22, -46); c.stroke();
+        c.strokeStyle = '#eefaf8'; c.lineWidth = 3.5; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-15, -64); c.lineTo(-15, -52);
+        c.moveTo(-15, -39); c.lineTo(-15, -21); c.stroke();
+        c.fillStyle = '#ff6b6b'; circ(c, 8, -60, 3.5); c.fill();
+        c.fillStyle = '#ffd166'; circ(c, 12, -33, 3.2); c.fill();
+        break;
+      }
+      case 'washer': {
+        c.fillStyle = '#eff3f8'; rRect(c, -21, -50, 42, 49, 6); c.fill();
+        c.fillStyle = '#cfd8e3'; rRect(c, -21, -50, 42, 11, 5); c.fill();
+        c.fillStyle = '#ff6b6b'; circ(c, -12, -44.5, 2.5); c.fill();
+        c.fillStyle = '#4ecdc4'; circ(c, 12, -44.5, 3.2); c.fill();
+        c.fillStyle = '#748cab'; circ(c, 0, -23, 14); c.fill();
+        c.fillStyle = '#56abec'; circ(c, 0, -23, 10.5); c.fill();
+        c.fillStyle = '#bfe6ff';
+        elli(c, Math.sin(time * 3) * 2, -21, 7, 4, Math.sin(time * 2) * 0.4); c.fill();
+        break;
+      }
+      case 'bathtub': {
+        c.fillStyle = '#e8b63d';
+        circ(c, -22, -3, 4); c.fill(); circ(c, 22, -3, 4); c.fill();
+        c.strokeStyle = '#e8b63d'; c.lineWidth = 4; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(25, -28); c.lineTo(25, -40); c.arc(20, -40, 5, 0, Math.PI, true); c.stroke();
+        c.fillStyle = '#e8f7ff';
+        [[-18,-31,6],[-9,-34,7],[1,-33,6.5],[11,-32,6],[18,-30,5]].forEach(b => {
+          circ(c, b[0], b[1] + Math.sin(time * 2 + b[0]) * 1, b[2]); c.fill();
+        });
+        c.fillStyle = '#ffffff';
+        c.beginPath(); c.moveTo(-31, -28); c.quadraticCurveTo(-29, -4, 0, -4);
+        c.quadraticCurveTo(29, -4, 31, -28); c.closePath(); c.fill();
+        c.fillStyle = '#dce7f2'; rRect(c, -34, -31, 68, 6, 3); c.fill();
+        break;
+      }
+      case 'piano': {
+        c.fillStyle = '#292229';
+        rRect(c, -26, -24, 5, 24, 2); c.fill();
+        rRect(c, 20, -24, 5, 24, 2); c.fill();
+        rRect(c, 0, -24, 4, 21, 2); c.fill();
+        c.strokeStyle = '#d4a638'; c.lineWidth = 2.5;
+        c.beginPath(); c.moveTo(16, -42); c.lineTo(24, -64); c.stroke();
+        c.fillStyle = '#382f38';
+        c.beginPath(); c.moveTo(-29, -43); c.lineTo(22, -68); c.lineTo(28, -63); c.lineTo(-24, -40); c.closePath(); c.fill();
+        c.fillStyle = '#241e24'; rRect(c, -30, -44, 58, 22, 5); c.fill();
+        c.fillStyle = '#fffdf7'; rRect(c, -26, -32, 46, 8, 2); c.fill();
+        c.fillStyle = '#1c171c';
+        for (let kx = -23; kx < 16; kx += 6) { rRect(c, kx, -32, 3, 5, 0.5); c.fill(); }
+        break;
+      }
+      case 'tv': {
+        c.strokeStyle = '#8b95a1'; c.lineWidth = 2.5; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-8, -42); c.lineTo(0, -33); c.lineTo(9, -44); c.stroke();
+        c.fillStyle = '#b85d3b';
+        rRect(c, -18, -5, 5, 5, 1); c.fill(); rRect(c, 13, -5, 5, 5, 1); c.fill();
+        rRect(c, -23, -34, 46, 30, 6); c.fill();
+        c.fillStyle = nightFactor > 0.3 ? '#8cf0ff' : '#a8e6cf';
+        rRect(c, -19, -30, 30, 22, 4); c.fill();
+        c.fillStyle = '#fff6cc'; circ(c, -9, -22, 4); c.fill();
+        c.fillStyle = '#f2d0a9'; circ(c, 16, -24, 3); c.fill(); circ(c, 16, -15, 3); c.fill();
+        break;
+      }
+      case 'bookshelf': {
+        c.fillStyle = '#8f5731'; rRect(c, -24, -74, 48, 74, 4); c.fill();
+        c.fillStyle = '#5e371d';
+        [-68, -45, -23].forEach(sy => { rRect(c, -20, sy, 40, 18, 2); c.fill(); });
+        const cols = ['#e65c4f', '#4ea8de', '#f4be37', '#5ec27e', '#b565d9'];
+        [-68, -45, -23].forEach((sy, row) => {
+          for (let i = 0; i < 6; i++) {
+            c.fillStyle = cols[(i + row * 2) % cols.length];
+            rRect(c, -18 + i * 6.2, sy + 3, 5, 15, 1); c.fill();
+          }
+        });
+        break;
+      }
+      case 'lamp': {
+        if (nightFactor > 0.15) {
+          const g = c.createRadialGradient(0, -52, 4, 0, -45, 38);
+          g.addColorStop(0, `rgba(255, 232, 140, ${0.48 * nightFactor})`);
+          g.addColorStop(1, 'rgba(255, 232, 140, 0)');
+          c.fillStyle = g; circ(c, 0, -46, 38); c.fill();
+        }
+        c.fillStyle = '#c99b3b'; elli(c, 0, -3, 12, 4); c.fill();
+        rRect(c, -2.2, -48, 4.4, 45, 2); c.fill();
+        c.fillStyle = '#ffe184';
+        c.beginPath(); c.moveTo(-11, -66); c.lineTo(11, -66); c.lineTo(17, -46); c.lineTo(-17, -46); c.closePath(); c.fill();
+        c.fillStyle = '#f5b841'; rRect(c, -17, -48, 34, 3, 1.5); c.fill();
+        break;
+      }
+      case 'clock': {
+        c.fillStyle = '#6b3d22';
+        rRect(c, -17, -78, 34, 78, 5); c.fill();
+        rRect(c, -20, -8, 40, 8, 2); c.fill();
+        c.fillStyle = '#472613'; rRect(c, -11, -46, 22, 33, 3); c.fill();
+        const ang = Math.sin(time * 3.2) * 0.25;
+        const px = Math.sin(ang) * 20, py = -44 + Math.cos(ang) * 20;
+        c.strokeStyle = '#e8bd43'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(0, -44); c.lineTo(px, py); c.stroke();
+        c.fillStyle = '#f5ca48'; circ(c, px, py, 4.5); c.fill();
+        c.fillStyle = '#fff9e6'; circ(c, 0, -61, 11); c.fill();
+        c.strokeStyle = '#3b2314'; c.lineWidth = 2; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(0, -61); c.lineTo(0, -68); c.moveTo(0, -61); c.lineTo(6, -61); c.stroke();
+        break;
+      }
+      case 'stove': {
+        c.fillStyle = '#f4efe6'; rRect(c, -21, -44, 42, 44, 5); c.fill();
+        c.fillStyle = '#3b424c'; rRect(c, -21, -46, 42, 5, 2); c.fill();
+        c.fillStyle = '#4a5568'; rRect(c, -15, -28, 30, 19, 3); c.fill();
+        c.fillStyle = '#ffb347'; rRect(c, -11, -24, 22, 11, 2); c.fill();
+        c.fillStyle = '#e04f4f'; elli(c, 5, -52, 8, 6.5); c.fill();
+        c.strokeStyle = '#333'; c.lineWidth = 2.2;
+        c.beginPath(); c.arc(5, -56, 6, Math.PI, 0); c.stroke();
+        break;
+      }
+      case 'teapot': {
+        c.fillStyle = '#d49a6a'; elli(c, 0, -3, 20, 4); c.fill();
+        c.strokeStyle = '#5da9e9'; c.lineWidth = 4; c.lineCap = 'round';
+        c.beginPath(); c.arc(-11, -15, 6, 0.5 * Math.PI, 1.5 * Math.PI); c.stroke();
+        c.beginPath(); c.moveTo(10, -13); c.quadraticCurveTo(18, -17, 19, -23); c.stroke();
+        c.fillStyle = '#6ec1ff'; elli(c, -1, -14, 12, 10); c.fill();
+        c.fillStyle = '#ffffff';
+        circ(c, -5, -15, 2); c.fill(); circ(c, 3, -12, 2); c.fill(); circ(c, 1, -18, 1.8); c.fill();
+        c.fillStyle = '#ff6b8b'; circ(c, -1, -25, 3); c.fill();
+        break;
+      }
+      case 'train': {
+        c.fillStyle = '#3b82f6'; rRect(c, -20, -23, 24, 16, 3); c.fill();
+        c.fillStyle = '#ef4444'; rRect(c, 0, -31, 18, 24, 3); c.fill();
+        c.fillStyle = '#bae6fd'; rRect(c, 4, -27, 10, 9, 2); c.fill();
+        c.fillStyle = '#f59e0b'; rRect(c, -16, -32, 6, 9, 2); c.fill();
+        c.fillStyle = '#1f2937';
+        [-13, -1, 12].forEach(wx => { circ(c, wx, -5, 5.5); c.fill(); });
+        c.fillStyle = '#fde047';
+        [-13, -1, 12].forEach(wx => { circ(c, wx, -5, 2.2); c.fill(); });
+        break;
+      }
+      case 'tricycle': {
+        c.strokeStyle = '#ef4444'; c.lineWidth = 4; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-12, -9); c.lineTo(2, -21); c.lineTo(12, -11);
+        c.moveTo(8, -19); c.lineTo(11, -31); c.stroke();
+        c.fillStyle = '#f59e0b'; rRect(c, -5, -24, 10, 4, 2); c.fill();
+        c.strokeStyle = '#334155'; c.lineWidth = 3.5;
+        circ(c, -13, -8, 7); c.stroke();
+        circ(c, 13, -10, 9.5); c.stroke();
+        break;
+      }
+      case 'rockinghorse': {
+        c.strokeStyle = '#d94f3d'; c.lineWidth = 4.5; c.lineCap = 'round';
+        c.beginPath(); c.arc(0, -24, 25, 0.22 * Math.PI, 0.78 * Math.PI); c.stroke();
+        c.fillStyle = '#f2c57c';
+        c.strokeStyle = '#e0a958'; c.lineWidth = 5;
+        c.beginPath(); c.moveTo(-11, -18); c.lineTo(-15, -4); c.moveTo(11, -18); c.lineTo(15, -4); c.stroke();
+        elli(c, 0, -21, 15, 9); c.fill();
+        c.beginPath(); c.moveTo(-8, -24); c.lineTo(-15, -40); c.lineTo(-5, -41); c.lineTo(0, -25); c.closePath(); c.fill();
+        elli(c, -14, -40, 8, 5, -0.35); c.fill();
+        c.fillStyle = '#d94f3d'; elli(c, 0, -22, 6, 4.5); c.fill();
+        c.fillStyle = '#241c1a'; circ(c, -15, -41, 1.6); c.fill();
+        break;
+      }
+      case 'umbrellastand': {
+        c.strokeStyle = '#e63946'; c.lineWidth = 4.5; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(-4, -26); c.lineTo(-10, -47); c.arc(-13, -47, 3, 0, Math.PI, true); c.stroke();
+        c.strokeStyle = '#f4a261';
+        c.beginPath(); c.moveTo(4, -26); c.lineTo(9, -45); c.arc(12, -45, 3, 0, Math.PI, false); c.stroke();
+        c.fillStyle = '#457b9d'; rRect(c, -11, -30, 22, 30, 4); c.fill();
+        c.fillStyle = '#a8dadc'; rRect(c, -12, -31, 24, 5, 2); c.fill();
+        break;
+      }
+      case 'chest': {
+        c.fillStyle = '#8d5524'; rRect(c, -21, -28, 42, 28, 5); c.fill();
+        c.fillStyle = '#a66a33'; rRect(c, -22, -32, 44, 13, 6); c.fill();
+        c.fillStyle = '#f4c430';
+        rRect(c, -15, -32, 5, 32, 1); c.fill();
+        rRect(c, 10, -32, 5, 32, 1); c.fill();
+        rRect(c, -4, -23, 8, 8, 2); c.fill();
+        break;
+      }
+      case 'beanbag': {
+        c.fillStyle = '#f4a938';
+        c.beginPath(); c.moveTo(-24, -6);
+        c.quadraticCurveTo(-26, -28, -6, -34);
+        c.quadraticCurveTo(10, -38, 22, -22);
+        c.quadraticCurveTo(27, -6, 16, -2);
+        c.quadraticCurveTo(0, 0, -24, -6); c.fill();
+        c.fillStyle = '#ffd166'; elli(c, -3, -21, 12, 7, -0.2); c.fill();
+        break;
+      }
+      case 'crib': {
+        c.fillStyle = '#f7d6e0';
+        rRect(c, -23, -38, 5, 38, 2); c.fill();
+        rRect(c, 18, -38, 5, 38, 2); c.fill();
+        rRect(c, -21, -13, 42, 6, 2); c.fill();
+        rRect(c, -21, -34, 42, 4, 2); c.fill();
+        c.strokeStyle = '#e09bb3'; c.lineWidth = 2.6;
+        for (let sx = -13; sx <= 13; sx += 6.5) {
+          c.beginPath(); c.moveTo(sx, -31); c.lineTo(sx, -13); c.stroke();
+        }
+        break;
+      }
+      case 'globe': {
+        c.fillStyle = '#b07d3b'; elli(c, 0, -3, 10, 3.5); c.fill();
+        rRect(c, -2, -11, 4, 9, 1); c.fill();
+        c.strokeStyle = '#d4a24c'; c.lineWidth = 3;
+        c.beginPath(); c.arc(0, -23, 14, -0.4 * Math.PI, 0.6 * Math.PI); c.stroke();
+        c.fillStyle = '#4da8da'; circ(c, 0, -23, 11.5); c.fill();
+        c.fillStyle = '#6BCB77';
+        elli(c, -4, -25, 5, 4, 0.4); c.fill(); elli(c, 4, -20, 4, 5, -0.3); c.fill();
+        break;
+      }
+      case 'vacuum': {
+        c.strokeStyle = '#4b5563'; c.lineWidth = 3.5; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(4, -20); c.quadraticCurveTo(15, -35, 19, -5); c.stroke();
+        c.fillStyle = '#374151'; rRect(c, 14, -5, 11, 5, 2); c.fill();
+        c.fillStyle = '#ec4899'; elli(c, -5, -13, 15, 11); c.fill();
+        c.fillStyle = '#1f2937'; circ(c, -12, -5, 5.5); c.fill();
+        c.fillStyle = '#fbcfe8'; circ(c, -12, -5, 2.2); c.fill();
+        break;
+      }
+
+      // ==================== 18 DECORATIONS ====================
+      case 'sunflower': {
+        c.fillStyle = '#c96a3b';
+        c.beginPath(); c.moveTo(-10, -18); c.lineTo(10, -18); c.lineTo(8, 0); c.lineTo(-8, 0); c.closePath(); c.fill();
+        rRect(c, -12, -21, 24, 4.5, 2); c.fill();
+        c.strokeStyle = '#4d9c48'; c.lineWidth = 4;
+        c.beginPath(); c.moveTo(0, -21); c.lineTo(0, -40); c.stroke();
+        c.fillStyle = '#5bb854'; elli(c, -7, -28, 6, 3, -0.4); c.fill(); elli(c, 7, -31, 6, 3, 0.4); c.fill();
+        c.fillStyle = '#ffc300';
+        for (let a = 0; a < 10; a++) {
+          const ang = (a / 10) * Math.PI * 2;
+          elli(c, Math.cos(ang) * 9, -43 + Math.sin(ang) * 9, 4.8, 3, ang); c.fill();
+        }
+        c.fillStyle = '#6b3e26'; circ(c, 0, -43, 6.2); c.fill();
+        break;
+      }
+      case 'cactus': {
+        c.fillStyle = '#d97b4f';
+        c.beginPath(); c.moveTo(-11, -16); c.lineTo(11, -16); c.lineTo(8, 0); c.lineTo(-8, 0); c.closePath(); c.fill();
+        c.fillStyle = '#3da35d';
+        rRect(c, -6, -42, 12, 27, 6); c.fill();
+        rRect(c, -15, -35, 10, 6, 3); c.fill(); rRect(c, -15, -41, 6, 11, 3); c.fill();
+        rRect(c, 5, -31, 10, 6, 3); c.fill(); rRect(c, 9, -38, 6, 12, 3); c.fill();
+        c.fillStyle = '#ff6b9d'; circ(c, 0, -44, 4); c.fill();
+        break;
+      }
+      case 'wreath': {
+        c.strokeStyle = '#3c8d40'; c.lineWidth = 8.5;
+        circ(c, 0, -20, 13); c.stroke();
+        c.fillStyle = '#e63946';
+        [[0,-33],[12,-20],[-12,-20],[8,-10],[-8,-10]].forEach(p => { circ(c, p[0], p[1], 2.5); c.fill(); });
+        c.beginPath(); c.moveTo(0, -32); c.lineTo(-8, -37); c.lineTo(-7, -28); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(0, -32); c.lineTo(8, -37); c.lineTo(7, -28); c.closePath(); c.fill();
+        break;
+      }
+      case 'balloons': {
+        const sway = Math.sin(time * 2.2) * 3;
+        c.strokeStyle = '#cbd5e1'; c.lineWidth = 1.8;
+        [[-11 + sway, -45, '#ff595e'], [10 + sway, -48, '#4cc9f0'], [sway, -57, '#ffca3a']].forEach(b => {
+          c.beginPath(); c.moveTo(0, -4); c.quadraticCurveTo(b[0] * 0.5, -24, b[0], b[1] + 11); c.stroke();
+          c.fillStyle = b[2]; elli(c, b[0], b[1], 10, 12.5); c.fill();
+          c.fillStyle = 'rgba(255,255,255,0.45)'; elli(c, b[0] - 3.5, b[1] - 4, 2.5, 4, -0.3); c.fill();
+        });
+        break;
+      }
+      case 'starcushion': {
+        c.fillStyle = '#ffd166';
+        c.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 19 : 9.5;
+          const a = (i / 10) * Math.PI * 2 - Math.PI * 0.5;
+          const px = Math.cos(a) * r, py = -18 + Math.sin(a) * r;
+          if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+        }
+        c.closePath(); c.fill();
+        c.fillStyle = '#ef8354'; circ(c, 0, -18, 3.2); c.fill();
+        break;
+      }
+      case 'painting': {
+        c.fillStyle = '#d4a238'; rRect(c, -18, -32, 36, 30, 3); c.fill();
+        c.fillStyle = '#8ecae6'; rRect(c, -14, -28, 28, 22, 1.5); c.fill();
+        c.fillStyle = '#ffb703'; circ(c, 7, -22, 3.8); c.fill();
+        c.fillStyle = '#52b788';
+        c.beginPath(); c.moveTo(-14, -6); c.lineTo(-4, -19); c.lineTo(6, -6); c.closePath(); c.fill();
+        c.beginPath(); c.moveTo(-2, -6); c.lineTo(7, -16); c.lineTo(14, -6); c.closePath(); c.fill();
+        break;
+      }
+      case 'snowglobe': {
+        c.fillStyle = 'rgba(205, 240, 255, 0.84)'; circ(c, 0, -19, 13.5); c.fill();
+        c.fillStyle = '#ffffff'; elli(c, 0, -10, 11, 3.5); c.fill();
+        c.fillStyle = '#2d8a4e';
+        c.beginPath(); c.moveTo(0, -27); c.lineTo(-6, -12); c.lineTo(6, -12); c.closePath(); c.fill();
+        c.fillStyle = '#ffffff';
+        [[-5,-21],[5,-23],[2,-17],[-3,-15]].forEach((s, i) => {
+          circ(c, s[0], s[1] + Math.sin(time * 2.5 + i) * 1.5, 1.3); c.fill();
+        });
+        c.fillStyle = '#7c4a27'; rRect(c, -13, -8, 26, 8, 3); c.fill();
+        break;
+      }
+      case 'cake': {
+        c.fillStyle = '#fff5e4'; rRect(c, -17, -18, 34, 16, 4); c.fill();
+        c.fillStyle = '#ffb5c2'; rRect(c, -17, -18, 34, 6, 3); c.fill();
+        c.fillStyle = '#e63946';
+        [-10, 0, 10].forEach(sx => { circ(c, sx, -20, 3.2); c.fill(); });
+        c.fillStyle = '#6ec1ff'; rRect(c, -2, -30, 4, 10, 1); c.fill();
+        c.fillStyle = '#ffb703'; elli(c, 0, -34, 2.5, 4, Math.sin(time * 8) * 0.15); c.fill();
+        break;
+      }
+      case 'musicbox': {
+        c.fillStyle = '#9c5a3c'; rRect(c, -16, -18, 32, 18, 3); c.fill();
+        c.fillStyle = '#c47d5a';
+        c.beginPath(); c.moveTo(-16, -18); c.lineTo(-12, -31); c.lineTo(14, -27); c.lineTo(16, -18); c.closePath(); c.fill();
+        c.fillStyle = '#f4c430'; rRect(c, -10, -18, 20, 4, 1); c.fill();
+        c.fillStyle = '#ff7aa2';
+        elli(c, Math.sin(time * 4) * 2, -23, 3.5, 5); c.fill();
+        break;
+      }
+      case 'lantern': {
+        if (nightFactor > 0.1) {
+          const g = c.createRadialGradient(0, -24, 3, 0, -24, 30);
+          g.addColorStop(0, `rgba(255, 175, 90, ${0.55 * nightFactor})`);
+          g.addColorStop(1, 'rgba(255, 175, 90, 0)');
+          c.fillStyle = g; circ(c, 0, -24, 30); c.fill();
+        }
+        c.strokeStyle = '#d9483b'; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(0, -10); c.lineTo(0, -1); c.stroke();
+        c.fillStyle = '#ff784f'; elli(c, 0, -24, 14, 13); c.fill();
+        c.fillStyle = '#ffd166'; elli(c, 0, -24, 8, 10); c.fill();
+        c.fillStyle = '#3b2822';
+        rRect(c, -7, -38, 14, 3.5, 1.5); c.fill();
+        rRect(c, -7, -13, 14, 3.5, 1.5); c.fill();
+        break;
+      }
+      case 'doll': {
+        c.fillStyle = '#3a86ff';
+        c.beginPath(); c.moveTo(-11, 0); c.lineTo(-8, -19); c.lineTo(8, -19); c.lineTo(11, 0); c.closePath(); c.fill();
+        c.fillStyle = '#ffe5d9'; circ(c, 0, -23, 7.5); c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath(); c.moveTo(-6, -21); c.lineTo(6, -21); c.lineTo(0, -10); c.closePath(); c.fill();
+        c.fillStyle = '#e63946';
+        c.beginPath(); c.moveTo(-10, -27); c.lineTo(10, -27); c.lineTo(0, -45); c.closePath(); c.fill();
+        break;
+      }
+      case 'blocks': {
+        c.fillStyle = '#4cc9f0'; rRect(c, -16, -14, 14, 14, 2); c.fill();
+        c.fillStyle = '#ffca3a'; rRect(c, 2, -14, 14, 14, 2); c.fill();
+        c.fillStyle = '#8ac926'; rRect(c, -8, -27, 16, 13, 2); c.fill();
+        c.fillStyle = '#ff595e';
+        c.beginPath(); c.moveTo(-10, -27); c.lineTo(10, -27); c.lineTo(0, -39); c.closePath(); c.fill();
+        break;
+      }
+      case 'fishbowl': {
+        c.fillStyle = 'rgba(190, 235, 255, 0.85)'; circ(c, 0, -15, 14); c.fill();
+        c.fillStyle = '#6ec6ff';
+        c.beginPath(); c.arc(0, -14, 12, 0.05 * Math.PI, 0.95 * Math.PI); c.fill();
+        const fx = Math.sin(time * 2.4) * 4;
+        c.fillStyle = '#ff6b35'; elli(c, fx, -11, 4.5, 3); c.fill();
+        c.beginPath(); c.moveTo(fx - 4, -11); c.lineTo(fx - 8, -14); c.lineTo(fx - 8, -8); c.closePath(); c.fill();
+        c.fillStyle = '#90dbf4'; rRect(c, -10, -29, 20, 3.5, 1.5); c.fill();
+        break;
+      }
+      case 'giftbox': {
+        c.fillStyle = '#2ec4b6'; rRect(c, -15, -24, 30, 24, 3); c.fill();
+        c.fillStyle = '#3bd6c8'; rRect(c, -17, -27, 34, 6, 2); c.fill();
+        c.fillStyle = '#ff5d8f';
+        rRect(c, -3, -27, 6, 27, 1); c.fill();
+        rRect(c, -15, -15, 30, 5, 1); c.fill();
+        elli(c, -6, -30, 6, 3.5, -0.4); c.fill();
+        elli(c, 6, -30, 6, 3.5, 0.4); c.fill();
+        break;
+      }
+      case 'pinwheel': {
+        c.strokeStyle = '#c9935b'; c.lineWidth = 3.5;
+        c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -30); c.stroke();
+        c.save();
+        c.translate(0, -31);
+        c.rotate(time * 2.4);
+        const pCols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4'];
+        for (let i = 0; i < 4; i++) {
+          c.rotate(Math.PI * 0.5);
+          c.fillStyle = pCols[i];
+          c.beginPath(); c.moveTo(0, 0); c.lineTo(13, -4); c.lineTo(10, 8); c.closePath(); c.fill();
+        }
+        c.fillStyle = '#ffffff'; circ(c, 0, 0, 3); c.fill();
+        c.restore();
+        break;
+      }
+      case 'teddy': {
+        c.fillStyle = '#c68b59';
+        circ(c, -8, -33, 4.5); c.fill(); circ(c, 8, -33, 4.5); c.fill();
+        elli(c, 0, -12, 11, 11); c.fill();
+        elli(c, -10, -4, 5, 4); c.fill(); elli(c, 10, -4, 5, 4); c.fill();
+        circ(c, 0, -25, 9.5); c.fill();
+        c.fillStyle = '#f2d3b3'; elli(c, 0, -23, 4.5, 3.5); c.fill();
+        c.fillStyle = '#261a15';
+        circ(c, -3.5, -27, 1.5); c.fill(); circ(c, 3.5, -27, 1.5); c.fill(); circ(c, 0, -24, 1.8); c.fill();
+        c.fillStyle = '#e63946'; elli(c, -3, -18, 3.5, 2); c.fill(); elli(c, 3, -18, 3.5, 2); c.fill();
+        break;
+      }
+      case 'rug': {
+        c.fillStyle = '#e07a5f'; elli(c, 0, -8, 25, 9); c.fill();
+        c.fillStyle = '#f2cc8f'; elli(c, 0, -8, 18, 6.2); c.fill();
+        c.fillStyle = '#81b29a'; elli(c, 0, -8, 10, 3.5); c.fill();
+        break;
+      }
+      case 'strawberries': {
+        c.strokeStyle = '#b57c48'; c.lineWidth = 3;
+        c.beginPath(); c.arc(0, -15, 11, Math.PI, 0); c.stroke();
+        c.fillStyle = '#e63946';
+        [[-7,-16],[0,-18],[7,-16],[-4,-13],[4,-13]].forEach(s => { circ(c, s[0], s[1], 4.5); c.fill(); });
+        c.fillStyle = '#52b788';
+        [[-7,-20],[0,-22],[7,-20]].forEach(s => { elli(c, s[0], s[1], 3, 1.5); c.fill(); });
+        c.fillStyle = '#c98d55';
+        c.beginPath(); c.moveTo(-14, -14); c.lineTo(14, -14); c.lineTo(10, 0); c.lineTo(-10, 0); c.closePath(); c.fill();
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  // --- Core Reversal & Fast-Paced Progression Parameters ---
+  // Reaches Bean-Sized Climax in just ~11 swallowed items (6-8 drags when big-item chains trigger!)
+  // Discrete visible shrink tiers so EVERY single item visibly steps the house down!
+  const SHRINK_TIERS = [1.14, 0.96, 0.81, 0.67, 0.54, 0.43, 0.33, 0.25, 0.18, 0.13, 0.095, 0.068];
+  const GOAL_CLIMAX = SHRINK_TIERS.length - 1; // 11 items swallowed -> bean house!
+
+  let houseX = 590, houseY = 440;
+  let houseScale = SHRINK_TIERS[0];
+  let targetHouseScale = SHRINK_TIERS[0];
+  let prevHouseOutlineScale = SHRINK_TIERS[0];
+  let shrinkGhostAlpha = 0; // Dotted/glowing silhouette showing how much the house just shrank!
+  let houseSquashX = 1.0, houseSquashY = 1.0;
+  let doorOpen = 0;
+
+  let swallowedCount = 0;
+  let isClimax = false;
+  let climaxTimer = 0;
+
+  let totalTime = 0;
+  let lastInputTime = 0;
+  let userHasInteracted = false;
+  let idleLightCycle = 0;
+
+  // Collections & Entities
+  let collected = [];      // Accumulation 1: Compact top collection strip with BIG icons
+  let flyingTokens = [];   // Arcing icons into collection strip
+  let meadowItems = [];    // 24 Draggable items arranged richly around the house from the start!
+  let ringItems = [];      // Accumulation 2: Surrounding Rings 1, 2, 3 closing in tightly
+  let suctionChains = [];  // Chain-reaction items spiraling into the house
+  let suctionWaves = [];   // Golden shockwaves for big-item chain
+  let smokePuffs = [];     // Continuous chimney smoke
+  let particles = [];      // Sparkles, dust, night breath puffs
+  let clouds = [];
+  let stars = [];
+  let fireflies = [];
+  let meadowFlowers = [];
+
+  let dragItem = null;
+  let dragOffsetX = 0, dragOffsetY = 0;
+  let meadowAnchors = [];
+  let spawnDeck = [];
+
+  function makeAnimState(rng = Math.random) {
+    return {
+      bPhase: rng() * Math.PI * 2,
+      bSpeed: 2.1 + rng() * 1.1,
+      blinkTimer: 1.2 + rng() * 4.0,
+      blink: 0,
+      twitchAmt: 0,
+      twitchTimer: 0.9 + rng() * 3.0,
+      lookDir: 0
+    };
+  }
+
+  function refillDeck() {
+    const copy = CATALOG.map(x => x.id);
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+    }
+    spawnDeck.push(...copy);
+  }
+
+  function nextCatalogId(preferBig = false, avoidIds = null) {
+    if (spawnDeck.length < 14) refillDeck();
+    if (preferBig) {
+      const idx = spawnDeck.findIndex(id => CATALOG_MAP[id].isBig && (!avoidIds || !avoidIds.has(id)));
+      if (idx !== -1) return spawnDeck.splice(idx, 1)[0];
+    }
+    if (avoidIds) {
+      const idx = spawnDeck.findIndex(id => !avoidIds.has(id));
+      if (idx !== -1) return spawnDeck.splice(idx, 1)[0];
+    }
+    return spawnDeck.shift();
+  }
+
+  // 24 lively positions framing the central house in two lush elliptical bands so the meadow is full!
+  function updateLayoutAnchors() {
+    houseX = W * 0.5;
+    houseY = H * 0.54;
+    meadowAnchors = [];
+
+    // Inner meadow band around the house (10 accessible spots, leaving front door path clear)
+    const innerAngles = [
+      -0.86 * Math.PI, -0.68 * Math.PI, -0.32 * Math.PI, -0.14 * Math.PI,
+      0.03 * Math.PI,  0.22 * Math.PI,  0.38 * Math.PI,
+      0.62 * Math.PI,  0.78 * Math.PI,  0.97 * Math.PI
+    ];
+    innerAngles.forEach(ang => {
+      meadowAnchors.push({
+        x: clamp(houseX + Math.cos(ang) * W * 0.275, 58, W - 58),
+        y: clamp(houseY + Math.sin(ang) * H * 0.275 + 16, 128, H - 36),
+        band: 'inner',
+        ang
+      });
+    });
+
+    // Outer meadow band filling left, right, bottom-front, and upper-meadow corners (14 spots = 24 total!)
+    const outerAngles = [
+      -0.93 * Math.PI, -0.79 * Math.PI, -0.62 * Math.PI, -0.40 * Math.PI, -0.21 * Math.PI, -0.07 * Math.PI,
+      0.08 * Math.PI,  0.21 * Math.PI,  0.34 * Math.PI,  0.50 * Math.PI,
+      0.66 * Math.PI,  0.79 * Math.PI,  0.92 * Math.PI,  1.02 * Math.PI
+    ];
+    outerAngles.forEach(ang => {
+      meadowAnchors.push({
+        x: clamp(houseX + Math.cos(ang) * W * 0.425, 54, W - 54),
+        y: clamp(houseY + Math.sin(ang) * H * 0.39 + 14, 124, H - 28),
+        band: 'outer',
+        ang
+      });
+    });
+
+    meadowItems.forEach(it => {
+      if (it !== dragItem && meadowAnchors[it.slot]) {
+        it.homeX = meadowAnchors[it.slot].x;
+        it.homeY = meadowAnchors[it.slot].y;
+      }
+    });
+  }
+
+  // --- Surrounding Crowd Rings (Accumulation 2: Tight Ring 1 -> Ring 2 -> Ring 3) ---
+  const RING_CAPS = [0, 10, 14, 18]; // 10 inner + 14 middle + 18 outer = 42 crowding giants!
+  let ringSlotsTaken = [null, [], [], []];
+
+  function getRingRadius(ringNum, hScale) {
+    // When house becomes bean-sized (0.068), Ring 1 closes right in to 56px around it!
+    const houseClearance = 44 + hScale * 134;
+    if (ringNum === 1) return houseClearance + 4;
+    if (ringNum === 2) return houseClearance + 58;
+    return houseClearance + 114;
+  }
+
+  function getRingSlotPos(ringNum, slotIdx) {
+    const cap = RING_CAPS[ringNum];
+    const offset = ringNum === 1 ? 0.31 : (ringNum === 2 ? 0.12 : 0.0);
+    const angle = (slotIdx / cap) * Math.PI * 2 + offset;
+    const r = getRingRadius(ringNum, houseScale);
+    return {
+      x: houseX + Math.cos(angle) * r * 1.15,
+      y: houseY + Math.sin(angle) * r * 0.74,
+      angle
+    };
+  }
+
+  function claimRingSlot(id, preferredRing = 0) {
+    const spec = CATALOG_MAP[id];
+    const ringsToTry = preferredRing ? [preferredRing, 1, 2, 3] : [1, 2, 3];
+    for (const rNum of ringsToTry) {
+      const cap = RING_CAPS[rNum];
+      let bestSlot = -1, bestScore = -999;
+      for (let s = 0; s < cap; s++) {
+        if (ringSlotsTaken[rNum][s]) continue;
+        const offset = rNum === 1 ? 0.31 : (rNum === 2 ? 0.12 : 0.0);
+        const ang = ((s / cap) * Math.PI * 2 + offset) % (Math.PI * 2);
+        const sinA = Math.sin(ang); // +1 front-bottom, -1 back-top
+        let score = Math.random() * 0.25;
+        if (spec.h === 'tall') {
+          // Huge giraffes, elephants, wardrobes tower behind and beside the shrinking house
+          score += -sinA * 2.5;
+          if (rNum === 1 && sinA > 0.25) score -= 6;
+        } else if (spec.h === 'low') {
+          // Low cute animals/items stand in front so the tiny bean house stays 100% visible!
+          score += sinA * 2.0;
+        }
+        if (score > bestScore) { bestScore = score; bestSlot = s; }
+      }
+      if (bestSlot !== -1) {
+        ringSlotsTaken[rNum][bestSlot] = true;
+        return { ring: rNum, slot: bestSlot };
+      }
+    }
+    return null;
+  }
+
+  function spawnBystanderToRing(preferredRing = 0) {
+    // Pick big impressive animals/furniture frequently for the surrounding ring!
+    const wantBig = Math.random() < 0.55;
+    let id = nextCatalogId(wantBig);
+    const claim = claimRingSlot(id, preferredRing);
+    if (!claim) return;
+
+    const cap = RING_CAPS[claim.ring];
+    const offset = claim.ring === 1 ? 0.31 : (claim.ring === 2 ? 0.12 : 0.0);
+    const ang = ((claim.slot / cap) * Math.PI * 2 + offset) % (Math.PI * 2);
+    if (claim.ring === 1 && Math.sin(ang) > 0.38 && CATALOG_MAP[id].h === 'tall') {
+      const lowPool = CATALOG.filter(x => x.h === 'low');
+      id = lowPool[Math.floor(Math.random() * lowPool.length)].id;
+    }
+
+    const target = getRingSlotPos(claim.ring, claim.slot);
+    const startDist = Math.max(W, H) * 0.66;
+    ringItems.push({
+      id,
+      ring: claim.ring,
+      ringSlot: claim.slot,
+      x: houseX + Math.cos(target.angle) * startDist,
+      y: houseY + Math.sin(target.angle) * startDist * 0.75,
+      scale: CATALOG_MAP[id].size * 1.06,
+      anim: makeAnimState(),
+      wobble: 0.45
+    });
+  }
+
+  function spawnMeadowSlot(slotIdx, immediate = false) {
+    const anchor = meadowAnchors[slotIdx];
+    if (!anchor) return;
+
+    // Ensure a rich mix of animals, big furniture, and colorful decorations on screen
+    const visibleIds = new Set(meadowItems.map(m => m.id));
+    const animalCount = meadowItems.filter(m => CATALOG_MAP[m.id].cat === 'animal').length;
+    const bigCount = meadowItems.filter(m => CATALOG_MAP[m.id].isBig).length;
+
+    let id;
+    if (animalCount < 7) {
+      const animals = CATALOG.filter(x => x.cat === 'animal' && !visibleIds.has(x.id));
+      const pool = animals.length ? animals : CATALOG.filter(x => x.cat === 'animal');
+      id = pool[Math.floor(Math.random() * pool.length)].id;
+    } else if (bigCount < 7) {
+      id = nextCatalogId(true, visibleIds);
+    } else {
+      id = nextCatalogId(false, visibleIds);
+    }
+
+    // Prevent tall items right in front of the house's front door at initial placement
+    if (anchor.band === 'inner' && Math.sin(anchor.ang) > 0.45 && CATALOG_MAP[id].h === 'tall') {
+      const lowOrMid = CATALOG.filter(x => x.h !== 'tall' && !visibleIds.has(x.id));
+      if (lowOrMid.length) id = lowOrMid[Math.floor(Math.random() * lowOrMid.length)].id;
+    }
+
+    const fromLeft = anchor.x < W * 0.5;
+    meadowItems.push({
+      id,
+      slot: slotIdx,
+      x: immediate ? anchor.x : (fromLeft ? -70 : W + 70),
+      y: anchor.y,
+      homeX: anchor.x,
+      homeY: anchor.y,
+      scale: CATALOG_MAP[id].size,
+      popScale: immediate ? 1.0 : 0.25,
+      anim: makeAnimState(),
+      wobble: 0
+    });
+  }
+
+  function initAmbientWorld() {
+    const rng = mulberry32(20261226);
+    clouds = [];
+    for (let i = 0; i < 6; i++) {
+      clouds.push({
+        x: rng() * W,
+        y: 78 + rng() * (H * 0.18),
+        w: 80 + rng() * 68,
+        speed: 8 + rng() * 9
+      });
+    }
+    stars = [];
+    for (let i = 0; i < 58; i++) {
+      stars.push({
+        rx: rng(),
+        ry: 0.03 + rng() * 0.38,
+        r: 1.1 + rng() * 2.0,
+        phase: rng() * Math.PI * 2
+      });
+    }
+    fireflies = [];
+    for (let i = 0; i < 18; i++) {
+      fireflies.push({
+        ang: rng() * Math.PI * 2,
+        rad: 60 + rng() * 250,
+        speed: 0.35 + rng() * 0.45,
+        phase: rng() * Math.PI * 2
+      });
+    }
+    // Decorative meadow clover tufts & tiny wildflowers so the lawn feels tactile and cozy
+    meadowFlowers = [];
+    const flowerCols = ['#fff3b0', '#ffd6e0', '#ffffff', '#bde0fe'];
+    for (let i = 0; i < 34; i++) {
+      meadowFlowers.push({
+        rx: 0.05 + rng() * 0.90,
+        ry: 0.44 + rng() * 0.52,
+        col: flowerCols[Math.floor(rng() * flowerCols.length)],
+        sz: 2.6 + rng() * 2.0,
+        phase: rng() * Math.PI * 2
+      });
+    }
+  }
+
+  function resetGame() {
+    houseScale = SHRINK_TIERS[0];
+    targetHouseScale = SHRINK_TIERS[0];
+    prevHouseOutlineScale = SHRINK_TIERS[0];
+    shrinkGhostAlpha = 0;
+    houseSquashX = 1.0;
+    houseSquashY = 1.0;
+    doorOpen = 0;
+    swallowedCount = 0;
+    isClimax = false;
+    climaxTimer = 0;
+    idleLightCycle = 0;
+
+    collected = [];
+    flyingTokens = [];
+    meadowItems = [];
+    ringItems = [];
+    suctionChains = [];
+    suctionWaves = [];
+    smokePuffs = [];
+    particles = [];
+    dragItem = null;
+    ringSlotsTaken = [null, [], [], []];
+    spawnDeck = [];
+    refillDeck();
+    updateLayoutAnchors();
+
+    // Populate ALL 24 meadow spots around the house right from the very first frame!
+    for (let s = 0; s < meadowAnchors.length; s++) {
+      spawnMeadowSlot(s, true);
+    }
+  }
+
+  // --- Fast, Dramatic Swallow, Step-Shrink & Crowd-Ring Accumulation ---
+  function swallowSingleItem(id, fromX, fromY, playSfx = true) {
+    const spec = CATALOG_MAP[id];
+
+    // Record previous house scale so child sees a clear dotted outline of how much the house just shrank!
+    prevHouseOutlineScale = targetHouseScale;
+    shrinkGhostAlpha = 1.0;
+
+    swallowedCount = Math.min(GOAL_CLIMAX, swallowedCount + 1);
+    targetHouseScale = SHRINK_TIERS[swallowedCount];
+
+    // Expressive cartoon gulp squash-and-stretch
+    houseSquashX = spec.isBig ? 1.34 : 1.24;
+    houseSquashY = spec.isBig ? 0.72 : 0.80;
+
+    if (playSfx) {
+      SFX.swallow(targetHouseScale, spec.isBig);
+      SFX.shrinkStep(targetHouseScale);
+    }
+
+    // Burst of warm sparkles at the shrinking doorway
+    for (let i = 0; i < (spec.isBig ? 15 : 9); i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 50 + Math.random() * 120;
+      particles.push({
+        x: fromX, y: fromY,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 35,
+        r: 3.0 + Math.random() * 3.8,
+        color: spec.isBig ? '#ffd166' : '#fff3b0',
+        life: 0.6
+      });
+    }
+
+    // Send big, clear miniature icon arcing into the compact top collection capsule
+    const targetIdx = collected.length + flyingTokens.length;
+    flyingTokens.push({
+      id,
+      x: houseX,
+      y: houseY - 45 * houseScale,
+      t: 0,
+      targetIdx
+    });
+
+    // EVERY single swallowed item immediately forms & thickens the surrounding rings!
+    // 1st item -> 3 bystanders in Ring 1; 3rd item -> Ring 1 full; 6th item -> Ring 2 full; 9th+ -> Ring 3!
+    if (!isClimax) {
+      const desiredCrowd = Math.min(34, swallowedCount * 3 + (spec.isBig ? 2 : 0));
+      let added = 0;
+      while (ringItems.length < desiredCrowd) {
+        const pref = ringItems.length < RING_CAPS[1] ? 1 : (ringItems.length < RING_CAPS[1] + RING_CAPS[2] ? 2 : 3);
+        const before = ringItems.length;
+        spawnBystanderToRing(pref);
+        if (ringItems.length === before) break;
+        added++;
+      }
+      if (added > 0 && playSfx) SFX.crowdStep();
+    }
+
+    // Reach Bean-Sized Climax quickly in a short play session!
+    if (!isClimax && swallowedCount >= GOAL_CLIMAX) {
+      triggerBeanClimax();
+    }
+  }
+
+  function dropItemIntoHouse(item) {
+    const spec = CATALOG_MAP[item.id];
+    const freedSlot = item.slot;
+    meadowItems = meadowItems.filter(m => m !== item);
+
+    swallowSingleItem(item.id, houseX, houseY - 28 * houseScale, true);
+
+    // BIG ITEM CHAIN REACTION: Putting in a big item sucks 2 nearby items right in after it!
+    if (spec.isBig && !isClimax) {
+      suctionWaves.push({ r: 24, maxR: Math.min(W, H) * 0.45, alpha: 0.95 });
+      const chainCount = Math.min(2, GOAL_CLIMAX - swallowedCount);
+      const candidates = meadowItems
+        .slice()
+        .sort((a, b) => Math.hypot(a.x - houseX, a.y - houseY) - Math.hypot(b.x - houseX, b.y - houseY))
+        .slice(0, Math.max(1, chainCount));
+
+      candidates.forEach((cand, idx) => {
+        const cSlot = cand.slot;
+        meadowItems = meadowItems.filter(m => m !== cand);
+        suctionChains.push({
+          id: cand.id,
+          startX: cand.x,
+          startY: cand.y,
+          x: cand.x,
+          y: cand.y,
+          scale: cand.scale,
+          t: -idx * 0.16,
+          chainIdx: idx,
+          freedSlot: cSlot,
+          anim: cand.anim
+        });
+      });
+    }
+
+    // Refill outer meadow slot while house still has room so meadow stays rich
+    if (!isClimax && freedSlot !== undefined && swallowedCount < GOAL_CLIMAX - 2) {
+      spawnMeadowSlot(freedSlot, false);
+    }
+  }
+
+  function triggerBeanClimax() {
+    isClimax = true;
+    targetHouseScale = SHRINK_TIERS[GOAL_CLIMAX]; // 0.068: Tiny bean-sized cottage!
+    SFX.climaxHush();
+
+    // Cancel any leftover mid-air chains cleanly into the crowd
+    while (suctionChains.length > 0) {
+      const ch = suctionChains.pop();
+      const claim = claimRingSlot(ch.id);
+      if (claim) {
+        ringItems.push({
+          id: ch.id,
+          ring: claim.ring,
+          ringSlot: claim.slot,
+          x: ch.x,
+          y: ch.y,
+          scale: CATALOG_MAP[ch.id].size * 1.12,
+          anim: ch.anim,
+          wobble: 0.5
+        });
+      }
+    }
+
+    // Every remaining meadow item marches inward to pack Ring 1, Ring 2, Ring 3 shoulder-to-shoulder!
+    while (meadowItems.length > 0) {
+      const m = meadowItems.pop();
+      const claim = claimRingSlot(m.id);
+      if (claim) {
+        ringItems.push({
+          id: m.id,
+          ring: claim.ring,
+          ringSlot: claim.slot,
+          x: m.x,
+          y: m.y,
+          scale: CATALOG_MAP[m.id].size * 1.12,
+          anim: m.anim,
+          wobble: 0.4
+        });
+      }
+    }
+
+    // Top off all 3 concentric rings (42 huge items & animals surrounding the bean house!)
+    for (let safety = 0; safety < 48; safety++) {
+      const before = ringItems.length;
+      spawnBystanderToRing();
+      if (ringItems.length === before) break;
+    }
+  }
+
+  // --- Sky & 4 Time Stages Tied Directly to Shrink Tiers (朝 -> 昼 -> 夕方 -> 夜) ---
+  // 0..2 items: 朝 (Morning) | 3..5 items: 昼 (Noon) | 6..8 items: 夕方 (Sunset) | 9..11 items: 夜 (Night)
+  const SKY_PALETTES = [
+    { top: [128, 192, 250], bot: [255, 226, 194], hill1: [144, 214, 126], hill2: [108, 188, 98] }, // 朝 Morning
+    { top: [56,  154, 248], bot: [182, 236, 255], hill1: [114, 204, 102], hill2: [82,  172, 80] }, // 昼 Noon
+    { top: [92,  56,  138], bot: [255, 134, 76],  hill1: [132, 142, 80],  hill2: [88,  108, 62] }, // 夕方 Sunset
+    { top: [18,  26,  58],  bot: [44,  62,  110], hill1: [42,  70,  72],  hill2: [28,  50,  54] }  // 夜 Night
+  ];
+
+  let smoothStageVal = 0;
+
+  function getTargetStageValue() {
+    if (isClimax) return 3.0;
+    // Directly linked to swallowedCount (11 steps -> 0.0 to 3.0 across 4 distinct stages!)
+    return clamp((swallowedCount / (GOAL_CLIMAX - 1)) * 3.0, 0, 3.0);
+  }
+
+  function drawSkyAndMeadow(stageVal) {
+    const idx = Math.min(2, Math.floor(stageVal));
+    const frac = stageVal - idx;
+    const pA = SKY_PALETTES[idx], pB = SKY_PALETTES[idx + 1];
+
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.56);
+    skyGrad.addColorStop(0, lerpRGB(pA.top, pB.top, frac));
+    skyGrad.addColorStop(1, lerpRGB(pA.bot, pB.bot, frac));
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    const nightFactor = clamp((stageVal - 1.65) / 1.15, 0, 1);
+
+    // Twinkling stars in evening/night
+    if (nightFactor > 0.05) {
+      stars.forEach(s => {
+        const tw = 0.45 + 0.55 * Math.sin(totalTime * 2.7 + s.phase);
+        ctx.fillStyle = `rgba(255, 250, 220, ${nightFactor * tw})`;
+        circ(ctx, s.rx * W, s.ry * H, s.r);
+        ctx.fill();
+      });
+    }
+
+    // Sun arc (Morning -> Noon -> Sunset) & Crescent Moon (Night)
+    if (stageVal < 2.55) {
+      const sunT = clamp(stageVal / 2.35, 0, 1);
+      const sx = W * (0.14 + sunT * 0.72);
+      const sy = H * (0.28 - Math.sin(sunT * Math.PI) * 0.16);
+      const sunAlpha = clamp(1 - (stageVal - 2.05) * 2.1, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = sunAlpha;
+      const sunGlow = ctx.createRadialGradient(sx, sy, 10, sx, sy, 78);
+      sunGlow.addColorStop(0, stageVal > 1.45 ? 'rgba(255,155,75,0.92)' : 'rgba(255,246,185,0.95)');
+      sunGlow.addColorStop(1, 'rgba(255,200,100,0)');
+      ctx.fillStyle = sunGlow; circ(ctx, sx, sy, 78); ctx.fill();
+      ctx.fillStyle = stageVal > 1.55 ? '#ff8c42' : '#fff199';
+      circ(ctx, sx, sy, 29); ctx.fill();
+      ctx.restore();
+    }
+    if (nightFactor > 0.15) {
+      ctx.save();
+      ctx.globalAlpha = nightFactor;
+      const mx = W * 0.84, my = H * 0.15;
+      ctx.fillStyle = '#fff6c4'; circ(ctx, mx, my, 25); ctx.fill();
+      ctx.fillStyle = lerpRGB(pA.top, pB.top, frac);
+      circ(ctx, mx - 9, my - 5, 22); ctx.fill();
+      ctx.restore();
+    }
+
+    // Drifting clouds
+    clouds.forEach(cl => {
+      ctx.fillStyle = nightFactor > 0.5
+        ? 'rgba(135, 155, 200, 0.22)'
+        : (stageVal > 1.45 ? 'rgba(255, 200, 168, 0.66)' : 'rgba(255, 255, 255, 0.82)');
+      elli(ctx, cl.x, cl.y, cl.w * 0.5, 18); ctx.fill();
+      elli(ctx, cl.x - cl.w * 0.22, cl.y + 4, cl.w * 0.32, 14); ctx.fill();
+      elli(ctx, cl.x + cl.w * 0.22, cl.y + 5, cl.w * 0.3, 13); ctx.fill();
+    });
+
+    // Rolling hills & lush high-horizon meadow
+    ctx.fillStyle = lerpRGB(pA.hill1, pB.hill1, frac);
+    elli(ctx, W * 0.24, H * 0.50, W * 0.50, H * 0.22); ctx.fill();
+    elli(ctx, W * 0.78, H * 0.51, W * 0.48, H * 0.23); ctx.fill();
+
+    ctx.fillStyle = lerpRGB(pA.hill2, pB.hill2, frac);
+    elli(ctx, W * 0.5, H * 0.74, W * 0.82, H * 0.48); ctx.fill();
+
+    // Gentle wildflowers swaying on the meadow
+    meadowFlowers.forEach(fl => {
+      const fx = fl.rx * W + Math.sin(totalTime * 1.6 + fl.phase) * 1.5;
+      const fy = fl.ry * H;
+      ctx.save();
+      ctx.globalAlpha = nightFactor > 0.5 ? 0.35 : 0.72;
+      ctx.fillStyle = fl.col;
+      circ(ctx, fx, fy, fl.sz);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Clearly visible concentric gathering rings on the grass as Ring 1 -> Ring 2 -> Ring 3 form!
+    const activeRings = ringItems.reduce((mx, r) => Math.max(mx, r.ring), 0);
+    for (let rn = 1; rn <= activeRings; rn++) {
+      const rr = getRingRadius(rn, houseScale);
+      ctx.save();
+      ctx.strokeStyle = nightFactor > 0.45
+        ? 'rgba(255, 224, 150, 0.24)'
+        : 'rgba(255, 250, 215, 0.42)';
+      ctx.lineWidth = rn === 1 ? 7 : 5;
+      elli(ctx, houseX, houseY, rr * 1.15, rr * 0.74);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Warm ground lantern halo around the shrinking house in Sunset/Night (spotlights the bean house & crowd!)
+    if (stageVal > 1.2) {
+      const glowStrength = clamp((stageVal - 1.2) / 1.6, 0, 1);
+      const idleBreath = 1 + Math.sin(totalTime * 3.8 + idleLightCycle) * 0.05;
+      const haloR = Math.max(105, 195 * houseScale + 88) * idleBreath;
+      const g = ctx.createRadialGradient(houseX, houseY - 6 * houseScale, 4, houseX, houseY, haloR);
+      g.addColorStop(0, `rgba(255, 216, 120, ${0.48 * glowStrength})`);
+      g.addColorStop(0.55, `rgba(255, 176, 82, ${0.18 * glowStrength})`);
+      g.addColorStop(1, 'rgba(255, 160, 70, 0)');
+      ctx.fillStyle = g;
+      elli(ctx, houseX, houseY, haloR * 1.16, haloR * 0.76);
+      ctx.fill();
+    }
+
+    return nightFactor;
+  }
+
+  function drawHouse(nightFactor, stageVal) {
+    // Draw temporary dotted "previous size" silhouette right after shrinking so every step is unmistakable!
+    if (shrinkGhostAlpha > 0.02) {
+      ctx.save();
+      ctx.translate(houseX, houseY);
+      ctx.scale(prevHouseOutlineScale, prevHouseOutlineScale);
+      ctx.strokeStyle = `rgba(255, 240, 170, ${shrinkGhostAlpha * 0.85})`;
+      ctx.lineWidth = 4 / Math.max(0.15, prevHouseOutlineScale);
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.moveTo(-90, 0);
+      ctx.lineTo(-90, -112);
+      ctx.lineTo(-114, -112);
+      ctx.lineTo(0, -198);
+      ctx.lineTo(114, -112);
+      ctx.lineTo(90, -112);
+      ctx.lineTo(90, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(houseX, houseY);
+    const sx = houseScale * houseSquashX;
+    const sy = houseScale * houseSquashY;
+    ctx.scale(sx, sy);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(15, 25, 20, 0.26)';
+    elli(ctx, 0, 5, 114, 25); ctx.fill();
+
+    // Brick Chimney
+    ctx.fillStyle = '#9e4739';
+    rRect(ctx, 42, -192, 26, 58, 3); ctx.fill();
+    ctx.fillStyle = '#7d3428';
+    rRect(ctx, 38, -197, 34, 9, 3); ctx.fill();
+
+    // Main Cottage Walls
+    ctx.fillStyle = '#fdf3df';
+    rRect(ctx, -90, -118, 180, 118, 6); ctx.fill();
+    ctx.strokeStyle = '#d4be96';
+    ctx.lineWidth = Math.max(3, 1.8 / Math.max(0.08, houseScale));
+    rRect(ctx, -90, -118, 180, 118, 6); ctx.stroke();
+
+    // Wooden base trim
+    ctx.fillStyle = '#8c5a3c';
+    rRect(ctx, -94, -12, 188, 12, 3); ctx.fill();
+
+    // Pitched Red Roof
+    ctx.fillStyle = '#d6493e';
+    ctx.beginPath();
+    ctx.moveTo(-114, -112);
+    ctx.lineTo(0, -198);
+    ctx.lineTo(114, -112);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#9e2d24';
+    ctx.lineWidth = Math.max(5, 2.2 / Math.max(0.08, houseScale));
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Living window light shimmer (shifts continuously even during 30s+ idle!)
+    const roomWaveL = 0.5 + 0.5 * Math.sin(totalTime * 1.45 + idleLightCycle);
+    const roomWaveR = 0.5 + 0.5 * Math.sin(totalTime * 1.12 + 2.1 - idleLightCycle);
+    const roomWaveTop = 0.5 + 0.5 * Math.sin(totalTime * 0.9 + 4.0);
+    const candleFlicker = 0.92 + 0.08 * Math.sin(totalTime * 7.2);
+    const sunsetWarmth = clamp((stageVal - 0.8) / 1.4, 0, 1);
+    const baseLit = clamp(Math.max(nightFactor, sunsetWarmth * 0.85) + 0.16, 0.16, 1.0);
+
+    function windowColor(wave) {
+      const warm = clamp(baseLit * (0.68 + 0.32 * wave) * candleFlicker, 0, 1);
+      return lerpRGB([152, 208, 238], [255, 218, 98], warm);
+    }
+
+    [[-56, windowColor(roomWaveL)], [56, windowColor(roomWaveR)]].forEach(([wx, col]) => {
+      ctx.fillStyle = '#7c4d32';
+      rRect(ctx, wx - 19, -86, 38, 38, 5); ctx.fill();
+      ctx.fillStyle = col;
+      rRect(ctx, wx - 15, -82, 30, 30, 3); ctx.fill();
+      ctx.strokeStyle = '#7c4d32'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(wx, -82); ctx.lineTo(wx, -52);
+      ctx.moveTo(wx - 15, -67); ctx.lineTo(wx + 15, -67);
+      ctx.stroke();
+    });
+
+    // Attic Round Window
+    ctx.fillStyle = '#7c4d32'; circ(ctx, 0, -146, 17); ctx.fill();
+    ctx.fillStyle = windowColor(roomWaveTop); circ(ctx, 0, -146, 13); ctx.fill();
+
+    // Front Door
+    ctx.fillStyle = '#6b3e26';
+    rRect(ctx, -23, -72, 46, 72, 22); ctx.fill();
+    ctx.fillStyle = doorOpen > 0.05 || sunsetWarmth > 0.3 ? '#ffd269' : '#3d2214';
+    rRect(ctx, -19, -68, 38, 68, 19); ctx.fill();
+
+    const leafW = 38 * (1 - doorOpen * 0.78);
+    ctx.fillStyle = '#9c5a35';
+    rRect(ctx, -19, -68, Math.max(5, leafW), 68, 16); ctx.fill();
+    if (doorOpen < 0.7) {
+      ctx.fillStyle = '#f5c84c';
+      circ(ctx, -19 + leafW * 0.78, -33, 3.8); ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // --- Compact, Auto-Fitting Top Collection Capsule with BIG Item Pictures ---
+  function getRibbonLayout() {
+    const totalExpected = Math.max(1, collected.length + flyingTokens.length);
+    const maxRibbonW = Math.min(W - 116, 720);
+    const slotStep = clamp((maxRibbonW - 44) / Math.max(1, totalExpected), 30, 50);
+    const contentW = collected.length === 0 && flyingTokens.length === 0
+      ? 68
+      : 32 + totalExpected * slotStep + 14;
+    const w = clamp(contentW, 68, maxRibbonW);
+    const h = 56;
+    const x = 16;
+    const y = 12;
+    return { x, y, w, h, slotStep, startX: x + 36 };
+  }
+
+  function getResetBtnMetrics() {
+    return { cx: W - 42, cy: 40, r: 25 };
+  }
+
+  function drawHUD(nightFactor) {
+    const rb = getRibbonLayout();
+    ctx.save();
+
+    // Slim, short, warm capsule that only wraps the actual collected items (no wide empty white bar!)
+    ctx.fillStyle = nightFactor > 0.5 ? 'rgba(38, 50, 84, 0.84)' : 'rgba(255, 246, 224, 0.90)';
+    ctx.strokeStyle = nightFactor > 0.5 ? 'rgba(255, 222, 138, 0.50)' : 'rgba(205, 160, 105, 0.55)';
+    ctx.lineWidth = 2.5;
+    rRect(ctx, rb.x, rb.y, rb.w, rb.h, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    // If empty at start, show a small cozy house icon inside the compact pill
+    if (collected.length === 0 && flyingTokens.length === 0) {
+      ctx.save();
+      ctx.translate(rb.x + rb.w * 0.5, rb.y + 44);
+      ctx.scale(0.18, 0.18);
+      ctx.fillStyle = '#fdf3df'; rRect(ctx, -70, -100, 140, 100, 6); ctx.fill();
+      ctx.fillStyle = '#d6493e';
+      ctx.beginPath(); ctx.moveTo(-92, -95); ctx.lineTo(0, -172); ctx.lineTo(92, -95); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#8c5a3c'; rRect(ctx, -20, -56, 40, 56, 16); ctx.fill();
+      ctx.restore();
+    }
+
+    // Draw collected items BIG and vertically centered inside the slim capsule
+    collected.forEach((entry, i) => {
+      const ix = rb.startX + i * rb.slotStep;
+      const vh = getItemVisualHeight(entry.id);
+      // Fit tall items & small items alike so every icon looks big, crisp, and readable!
+      const fitScale = clamp(42 / Math.max(30, vh), 0.44, 0.88) * entry.pop;
+      const iy = rb.y + rb.h * 0.5 + (vh * fitScale) * 0.45;
+      ctx.save();
+      ctx.translate(ix, iy);
+      ctx.scale(fitScale, fitScale);
+      drawItemGraphic(ctx, entry.id, totalTime, null, nightFactor);
+      ctx.restore();
+    });
+
+    // Flying miniature tokens arcing from house into their exact big slot
+    flyingTokens.forEach(tk => {
+      const destX = rb.startX + tk.targetIdx * rb.slotStep;
+      const vh = getItemVisualHeight(tk.id);
+      const targetScale = clamp(42 / Math.max(30, vh), 0.44, 0.88);
+      const destY = rb.y + rb.h * 0.5 + (vh * targetScale) * 0.45;
+      const e = 1 - Math.pow(1 - tk.t, 2);
+      const px = lerp(tk.x, destX, e);
+      const py = lerp(tk.y, destY, e) - Math.sin(tk.t * Math.PI) * 85;
+      const sc = lerp(1.15, targetScale, e);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.scale(sc, sc);
+      drawItemGraphic(ctx, tk.id, totalTime, null, nightFactor);
+      ctx.restore();
+    });
+
+    // Pictorial Replay Button (Top-right, zero text)
+    const btn = getResetBtnMetrics();
+    const pulse = isClimax && climaxTimer > 3.0 ? 1 + Math.sin(totalTime * 3.8) * 0.08 : 1;
+    ctx.save();
+    ctx.translate(btn.cx, btn.cy);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = nightFactor > 0.5 ? 'rgba(42, 56, 94, 0.90)' : 'rgba(255, 246, 224, 0.92)';
+    ctx.strokeStyle = isClimax && climaxTimer > 3.0 ? '#ffd166' : 'rgba(185, 145, 98, 0.55)';
+    ctx.lineWidth = 2.5;
+    circ(ctx, 0, 0, btn.r); ctx.fill(); ctx.stroke();
+
+    ctx.strokeStyle = nightFactor > 0.5 ? '#ffe39e' : '#8c5a3c';
+    ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 0, 13, -0.3 * Math.PI, 1.35 * Math.PI); ctx.stroke();
+    ctx.fillStyle = nightFactor > 0.5 ? '#ffe39e' : '#8c5a3c';
+    ctx.beginPath(); ctx.moveTo(8, -14); ctx.lineTo(16, -11); ctx.lineTo(10, -4); ctx.closePath(); ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // --- Pointer / Touch Handling (Tap & Drag Only, Large Generous Hitboxes) ---
+  function getPointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    SFX.init();
+    lastInputTime = totalTime;
+    userHasInteracted = true;
+
+    const p = getPointerPos(e);
+
+    // Pictorial Replay Button
+    const btn = getResetBtnMetrics();
+    if (Math.hypot(p.x - btn.cx, p.y - btn.cy) <= btn.r + 10) {
+      SFX.pickup(false);
+      resetGame();
+      return;
+    }
+
+    // Large generous hitboxes for 5-year-old fingers (front-most items preferred when overlapping)
+    const pool = isClimax ? ringItems : meadowItems.concat(ringItems);
+    let best = null, bestScore = 88;
+    pool.forEach(it => {
+      const vh = getItemVisualHeight(it.id);
+      const cy = it.y - (vh * 0.45) * it.scale;
+      const d = Math.hypot(p.x - it.x, p.y - cy);
+      if (d < bestScore) {
+        bestScore = d;
+        best = it;
+      }
+    });
+
+    if (best) {
+      dragItem = best;
+      dragOffsetX = best.x - p.x;
+      dragOffsetY = best.y - p.y;
+      best.wobble = 1.0;
+      SFX.pickup(CATALOG_MAP[best.id].isBig);
+      if (CATALOG_MAP[best.id].cat === 'animal') {
+        best.anim.twitchAmt = 1.0;
+      }
+      return;
+    }
+
+    // Tapping the house puffs extra chimney smoke & gives a playful bounce
+    const hDist = Math.hypot(p.x - houseX, p.y - (houseY - 65 * houseScale));
+    if (hDist < Math.max(44, 130 * houseScale)) {
+      houseSquashX = 1.18;
+      houseSquashY = 0.84;
+      spawnSmokePuff(true);
+      SFX.softBump();
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragItem) return;
+    e.preventDefault();
+    lastInputTime = totalTime;
+    const p = getPointerPos(e);
+    dragItem.x = clamp(p.x + dragOffsetX, 42, W - 42);
+    dragItem.y = clamp(p.y + dragOffsetY, 88, H - 16);
+  }, { passive: false });
+
+  function releaseDrag() {
+    if (!dragItem) return;
+    lastInputTime = totalTime;
+    const item = dragItem;
+    dragItem = null;
+
+    const vh = getItemVisualHeight(item.id);
+    const itemCenterY = item.y - (vh * 0.35) * item.scale;
+    const dropCenterY = houseY - 60 * houseScale;
+    const distToHouse = Math.hypot(item.x - houseX, itemCenterY - dropCenterY);
+    const dropRadius = Math.max(82, 148 * houseScale);
+
+    if (distToHouse < dropRadius) {
+      if (isClimax) {
+        // Reversal Climax: Giant furniture/animal is hopelessly huge next to the bean-sized house!
+        // Gently boops the tiny roof and settles back into its shoulder-to-shoulder ring
+        houseSquashX = 1.28;
+        houseSquashY = 0.75;
+        item.wobble = 1.0;
+        SFX.softBump();
+        for (let i = 0; i < 7; i++) {
+          const a = Math.random() * Math.PI * 2;
+          particles.push({
+            x: houseX, y: houseY - 10,
+            vx: Math.cos(a) * 40, vy: Math.sin(a) * 28 - 16,
+            r: 2.8, color: '#ffe599', life: 0.45
+          });
+        }
+      } else if (item.ring) {
+        ringSlotsTaken[item.ring][item.ringSlot] = false;
+        ringItems = ringItems.filter(r => r !== item);
+        swallowSingleItem(item.id, houseX, houseY - 28 * houseScale, true);
+      } else {
+        dropItemIntoHouse(item);
+      }
+    }
+  }
+
+  canvas.addEventListener('pointerup', releaseDrag);
+  canvas.addEventListener('pointercancel', releaseDrag);
+
+  // --- Continuous Chimney Smoke & Living Idle Updates (30s+ untouched keeps living!) ---
+  let smokeTimer = 0;
+  function spawnSmokePuff(extra = false) {
+    const sc = Math.max(0.20, houseScale);
+    smokePuffs.push({
+      x: houseX + 55 * houseScale,
+      y: houseY - 196 * houseScale,
+      vx: (11 + Math.sin(totalTime * 0.45) * 14) * sc,
+      vy: -(24 + Math.random() * 14) * Math.max(0.35, sc),
+      r: (9 + Math.random() * 6) * Math.max(0.30, houseScale),
+      grow: (10 + Math.random() * 6) * Math.max(0.28, houseScale),
+      alpha: extra ? 0.88 : 0.72,
+      life: 0,
+      maxLife: 2.5 + Math.random() * 1.1
+    });
+  }
+
+  function updateEntityIdle(it, dt) {
+    const a = it.anim;
+    a.blinkTimer -= dt;
+    if (a.blinkTimer <= 0) {
+      a.blink = 1.0;
+      a.blinkTimer = 2.0 + Math.random() * 4.0;
+    }
+    if (a.blink > 0) {
+      a.blink = Math.max(0, a.blink - dt * 5.5);
+    }
+
+    a.twitchTimer -= dt;
+    if (a.twitchTimer <= 0) {
+      a.twitchAmt = 1.0;
+      a.twitchTimer = 1.6 + Math.random() * 3.4;
+      // Quiet white breath mist from animals surrounding the tiny house in the night air
+      if ((isClimax || smoothStageVal > 2.2) && CATALOG_MAP[it.id].cat === 'animal' && Math.random() < 0.32) {
+        const dir = it.x < houseX ? 1 : -1;
+        particles.push({
+          x: it.x + dir * 14,
+          y: it.y - 46 * it.scale,
+          vx: dir * 10,
+          vy: -12,
+          r: 3.8,
+          color: 'rgba(232, 244, 255, 0.48)',
+          life: 0.8
+        });
+      }
+    }
+    a.twitchAmt = Math.max(0, a.twitchAmt - dt * 2.4);
+    a.lookDir = clamp((houseX - it.x) / 130, -1, 1);
+  }
+
+  function update(dt) {
+    totalTime += dt;
+    if (isClimax) climaxTimer += dt;
+
+    // Continuous ambient light/window/smoke variation during 30s+ idle
+    if (totalTime - lastInputTime > 4) {
+      idleLightCycle += dt * 0.8;
+    }
+
+    // Smoothly advance 朝 -> 昼 -> 夕方 -> 夜 directly with the house's shrink stage!
+    smoothStageVal = lerp(smoothStageVal, getTargetStageValue(), Math.min(1, dt * 3.2));
+
+    // Snappy, clearly noticeable house step-shrink & dotted ghost fade
+    houseScale = lerp(houseScale, targetHouseScale, Math.min(1, dt * 7.5));
+    houseSquashX = lerp(houseSquashX, 1.0, Math.min(1, dt * 9.5));
+    houseSquashY = lerp(houseSquashY, 1.0, Math.min(1, dt * 9.5));
+    shrinkGhostAlpha = Math.max(0, shrinkGhostAlpha - dt * 1.05);
+
+    // Front door opens eagerly when dragging an item toward the house
+    let wantDoor = 0;
+    if (dragItem && !isClimax) {
+      const d = Math.hypot(dragItem.x - houseX, dragItem.y - houseY);
+      wantDoor = clamp(1 - (d - 95) / 210, 0, 1);
+    } else if (suctionChains.length > 0) {
+      wantDoor = 1;
+    }
+    doorOpen = lerp(doorOpen, wantDoor, Math.min(1, dt * 10));
+
+    // Continuous chimney smoke puffs
+    smokeTimer -= dt;
+    if (smokeTimer <= 0) {
+      spawnSmokePuff(false);
+      smokeTimer = 0.36 + Math.sin(totalTime * 0.7) * 0.10;
+    }
+    for (let i = smokePuffs.length - 1; i >= 0; i--) {
+      const s = smokePuffs[i];
+      s.life += dt;
+      s.x += (s.vx + Math.sin(totalTime * 1.5 + s.life * 2) * 9) * dt;
+      s.y += s.vy * dt;
+      s.r += s.grow * dt;
+      if (s.life >= s.maxLife) smokePuffs.splice(i, 1);
+    }
+
+    clouds.forEach(cl => {
+      cl.x += cl.speed * dt;
+      if (cl.x - cl.w > W) cl.x = -cl.w;
+    });
+
+    meadowItems.forEach(it => {
+      updateEntityIdle(it, dt);
+      it.popScale = lerp(it.popScale || 1, 1, Math.min(1, dt * 8));
+      it.wobble = Math.max(0, it.wobble - dt * 3);
+      if (it !== dragItem) {
+        it.x = lerp(it.x, it.homeX, Math.min(1, dt * 6));
+        it.y = lerp(it.y, it.homeY, Math.min(1, dt * 6));
+      }
+    });
+
+    // Surrounding Ring 1, Ring 2, Ring 3 close inward around the shrinking house!
+    ringItems.forEach(it => {
+      updateEntityIdle(it, dt);
+      it.wobble = Math.max(0, it.wobble - dt * 2.8);
+      if (it !== dragItem) {
+        const slotPos = getRingSlotPos(it.ring, it.ringSlot);
+        it.x = lerp(it.x, slotPos.x, Math.min(1, dt * 4.6));
+        it.y = lerp(it.y, slotPos.y, Math.min(1, dt * 4.6));
+      }
+    });
+
+    // Chain-reaction items spiraling into the open door
+    for (let i = suctionChains.length - 1; i >= 0; i--) {
+      const ch = suctionChains[i];
+      ch.t += dt * 1.95;
+      if (ch.t < 0) continue;
+      const p = clamp(ch.t, 0, 1);
+      const swirl = (1 - p) * 58;
+      const ang = p * Math.PI * 3 + ch.chainIdx * 2;
+      ch.x = lerp(ch.startX, houseX, p * p) + Math.cos(ang) * swirl;
+      ch.y = lerp(ch.startY, houseY - 24 * houseScale, p * p) + Math.sin(ang) * swirl * 0.6;
+      if (p >= 1) {
+        SFX.chainNote(ch.chainIdx);
+        swallowSingleItem(ch.id, houseX, houseY - 22 * houseScale, false);
+        const slotToRefill = ch.freedSlot;
+        suctionChains.splice(i, 1);
+        if (!isClimax && slotToRefill !== undefined && swallowedCount < GOAL_CLIMAX - 2) {
+          spawnMeadowSlot(slotToRefill, false);
+        }
+      }
+    }
+
+    for (let i = suctionWaves.length - 1; i >= 0; i--) {
+      const w = suctionWaves[i];
+      w.r = lerp(w.r, w.maxR, Math.min(1, dt * 5.2));
+      w.alpha -= dt * 1.35;
+      if (w.alpha <= 0) suctionWaves.splice(i, 1);
+    }
+
+    for (let i = flyingTokens.length - 1; i >= 0; i--) {
+      const tk = flyingTokens[i];
+      tk.t += dt * 2.0;
+      if (tk.t >= 1) {
+        collected.push({ id: tk.id, pop: 1.4 });
+        flyingTokens.splice(i, 1);
+      }
+    }
+    collected.forEach(c => { c.pop = lerp(c.pop, 1.0, Math.min(1, dt * 9)); });
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life -= dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      if (pt.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // --- Master Render Loop ---
+  function render() {
+    const nightFactor = drawSkyAndMeadow(smoothStageVal);
+
+    // Golden vortex shockwaves from big-item chain reactions
+    suctionWaves.forEach(w => {
+      ctx.strokeStyle = `rgba(255, 220, 105, ${w.alpha})`;
+      ctx.lineWidth = 4.5;
+      elli(ctx, houseX, houseY, w.r * 1.15, w.r * 0.76);
+      ctx.stroke();
+    });
+
+    // Depth-sorted 2.5D Painter's order: House + Ring Items + 24 Meadow Items
+    const renderList = [];
+    renderList.push({ type: 'house', y: houseY });
+
+    ringItems.forEach(it => {
+      if (it !== dragItem) renderList.push({ type: 'item', obj: it, y: it.y });
+    });
+    meadowItems.forEach(it => {
+      if (it !== dragItem) renderList.push({ type: 'item', obj: it, y: it.y });
+    });
+
+    renderList.sort((a, b) => a.y - b.y);
+
+    renderList.forEach(entry => {
+      if (entry.type === 'house') {
+        drawHouse(nightFactor, smoothStageVal);
+        smokePuffs.forEach(s => {
+          const p = s.life / s.maxLife;
+          const fade = Math.sin(p * Math.PI) * s.alpha;
+          ctx.fillStyle = nightFactor > 0.5
+            ? `rgba(215, 228, 255, ${fade * 0.68})`
+            : (smoothStageVal > 1.45 ? `rgba(255, 225, 200, ${fade * 0.82})` : `rgba(255, 255, 255, ${fade * 0.86})`);
+          circ(ctx, s.x, s.y, s.r);
+          ctx.fill();
+        });
+      } else {
+        const it = entry.obj;
+        const spec = CATALOG_MAP[it.id];
+        const bob = !it.ring ? Math.sin(totalTime * 2.2 + it.anim.bPhase) * 2.5 : 0;
+        const wobRot = Math.sin(totalTime * 17) * it.wobble * 0.11;
+        const sc = it.scale * (it.popScale || 1);
+
+        ctx.save();
+        ctx.translate(it.x, it.y + bob);
+
+        // Ground contact shadow
+        ctx.fillStyle = 'rgba(14, 24, 18, 0.24)';
+        elli(ctx, 0, 3, 21 * sc, 6.8 * sc); ctx.fill();
+
+        // Warm golden ring beneath big chain-triggering items on the meadow
+        if (spec.isBig && !it.ring) {
+          ctx.strokeStyle = 'rgba(255, 228, 118, 0.55)';
+          ctx.lineWidth = 2.4;
+          elli(ctx, 0, 3, (24 + Math.sin(totalTime * 3.2) * 2) * sc, 8.5 * sc);
+          ctx.stroke();
+        }
+
+        ctx.rotate(wobRot);
+        ctx.scale(sc, sc);
+        drawItemGraphic(ctx, it.id, totalTime, it.anim, nightFactor);
+        ctx.restore();
+      }
+    });
+
+    // Spiraling chain-reaction items
+    suctionChains.forEach(ch => {
+      if (ch.t < 0) return;
+      ctx.strokeStyle = 'rgba(255, 224, 112, 0.78)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(ch.x, ch.y - 22);
+      ctx.quadraticCurveTo((ch.x + houseX) * 0.5, houseY - 95 * houseScale, houseX, houseY - 24 * houseScale);
+      ctx.stroke();
+
+      const shrinkIn = 1 - clamp(ch.t, 0, 1) * 0.65;
+      ctx.save();
+      ctx.translate(ch.x, ch.y);
+      ctx.rotate(ch.t * 5);
+      ctx.scale(ch.scale * shrinkIn, ch.scale * shrinkIn);
+      drawItemGraphic(ctx, ch.id, totalTime, ch.anim, nightFactor);
+      ctx.restore();
+    });
+
+    // Non-verbal sparkle arc guide before very first touch
+    if (!userHasInteracted && meadowItems.length > 0) {
+      const demo = meadowItems[2] || meadowItems[0];
+      const ht = (totalTime * 0.58) % 1;
+      const hx = lerp(demo.x, houseX, ht);
+      const hy = lerp(demo.y - 34, houseY - 52, ht) - Math.sin(ht * Math.PI) * 70;
+      ctx.fillStyle = `rgba(255, 246, 182, ${Math.sin(ht * Math.PI) * 0.88})`;
+      circ(ctx, hx, hy, 8); ctx.fill();
+      circ(ctx, hx - 11, hy + 7, 4.5); ctx.fill();
+    }
+
+    // Peaceful fireflies drifting around the towering crowd at night
+    if (nightFactor > 0.3) {
+      fireflies.forEach(ff => {
+        const a = ff.ang + totalTime * ff.speed * 0.25;
+        const fx = houseX + Math.cos(a) * ff.rad * 1.15;
+        const fy = houseY + Math.sin(a * 1.3) * ff.rad * 0.62 - 26;
+        const glow = (0.4 + 0.6 * Math.sin(totalTime * 3.3 + ff.phase)) * nightFactor;
+        ctx.fillStyle = `rgba(255, 240, 145, ${glow})`;
+        circ(ctx, fx, fy, 2.8); ctx.fill();
+      });
+    }
+
+    // Particles
+    particles.forEach(pt => {
+      ctx.save();
+      ctx.globalAlpha = clamp(pt.life * 1.8, 0, 1);
+      ctx.fillStyle = pt.color;
+      circ(ctx, pt.x, pt.y, pt.r);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Dragged item lifted prominently above everything
+    if (dragItem) {
+      const sc = dragItem.scale * 1.12;
+      ctx.save();
+      ctx.fillStyle = 'rgba(12, 18, 16, 0.24)';
+      elli(ctx, dragItem.x, dragItem.y + 18, 23 * sc, 7.5 * sc); ctx.fill();
+
+      if (CATALOG_MAP[dragItem.id].isBig) {
+        for (let k = 0; k < 4; k++) {
+          const ka = totalTime * 3.6 + (k * Math.PI * 0.5);
+          ctx.fillStyle = '#ffe066';
+          circ(ctx, dragItem.x + Math.cos(ka) * 48, dragItem.y - 44 + Math.sin(ka) * 30, 3.8);
+          ctx.fill();
+        }
+      }
+
+      ctx.translate(dragItem.x, dragItem.y - 12);
+      ctx.rotate(Math.sin(totalTime * 10) * 0.05);
+      ctx.scale(sc, sc);
+      drawItemGraphic(ctx, dragItem.id, totalTime, dragItem.anim, nightFactor);
+      ctx.restore();
+    }
+
+    // Slim Top Collection Strip & Replay Button
+    drawHUD(nightFactor);
+  }
+
+  // --- Boot & Clamped Animation Loop ---
+  window.addEventListener('resize', resize);
+  resize();
+  initAmbientWorld();
+  resetGame();
+
+  let prevTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+    prevTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
