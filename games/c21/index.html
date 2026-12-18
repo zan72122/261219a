@@ -1,0 +1,3116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>いろを ぜんぶ ぬすむ</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fbf8ef;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. キャンバス・仮想座標セットアップ (iPad Pro 2020 横画面最適化 1280x880)
+  // =========================================================================
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  const VW = 1280;
+  const VH = 880;
+  const BG_X = -120;
+  const BG_Y = -80;
+  const BG_W = 1520;
+  const BG_H = 1040;
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resizeCanvas() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / VW, h / VH);
+    viewOffsetX = (w - VW * viewScale) * 0.5;
+    viewOffsetY = (h - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function screenToWorld(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // 画用紙テクスチャ生成（真っ白な線画の下地）
+  const paperTile = document.createElement('canvas');
+  paperTile.width = 96;
+  paperTile.height = 96;
+  const pCtx = paperTile.getContext('2d');
+  pCtx.fillStyle = '#fbf8ef';
+  pCtx.fillRect(0, 0, 96, 96);
+  for (let i = 0; i < 220; i++) {
+    pCtx.fillStyle = i % 2 === 0 ? 'rgba(175,162,140,0.08)' : 'rgba(255,255,255,0.5)';
+    pCtx.fillRect((i * 37) % 96, (i * 53) % 96, 2, 2);
+  }
+  pCtx.strokeStyle = 'rgba(165,152,132,0.06)';
+  pCtx.lineWidth = 1;
+  for (let i = 0; i < 16; i++) {
+    pCtx.beginPath();
+    pCtx.moveTo((i * 19) % 96, 0);
+    pCtx.lineTo(((i * 19) + 28) % 96, 96);
+    pCtx.stroke();
+  }
+  const paperPattern = ctx.createPattern(paperTile, 'repeat');
+
+  // 背景マスク＆カラー合成用オフスクリーン
+  const MASK_W = 570;
+  const MASK_H = 390;
+  const bgColorCanvas = document.createElement('canvas');
+  bgColorCanvas.width = MASK_W;
+  bgColorCanvas.height = MASK_H;
+  const bgColorCtx = bgColorCanvas.getContext('2d');
+
+  const bgMaskCanvas = document.createElement('canvas');
+  bgMaskCanvas.width = MASK_W;
+  bgMaskCanvas.height = MASK_H;
+  const bgMaskCtx = bgMaskCanvas.getContext('2d');
+
+  const GRID_COLS = 38;
+  const GRID_ROWS = 26;
+  let bgGrid = new Float32Array(GRID_COLS * GRID_ROWS);
+  let bgColorRatio = 1.0;
+
+  // 個別オブジェクト部分剥がし用スクラッチキャンバス
+  const SCRATCH_SIZE = 460;
+  const scratchCanvas = document.createElement('canvas');
+  scratchCanvas.width = SCRATCH_SIZE;
+  scratchCanvas.height = SCRATCH_SIZE;
+  const scratchCtx = scratchCanvas.getContext('2d');
+
+  // 左上コレクション用の各場面ミニ線画スナップショット（実際に真っ白になった場面を縮小キャプチャして溜める）
+  const CARD_W = 68;
+  const CARD_H = 48;
+  const snapshotCanvases = [0, 1, 2, 3].map(() => {
+    const c = document.createElement('canvas');
+    c.width = CARD_W * 2;
+    c.height = CARD_H * 2;
+    return c;
+  });
+
+  // =========================================================================
+  // 2. WebAudio 優しい効果音エンジン
+  // =========================================================================
+  const SFX = {
+    ctx: null,
+    master: null,
+    muted: false,
+    lastPeelTime: 0,
+    lastPopTime: 0,
+    noiseBuf: null,
+
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.105;
+      this.master.connect(this.ctx.destination);
+
+      const len = Math.floor(this.ctx.sampleRate * 0.14);
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.08 * white) / 1.08;
+        data[i] = last * 2.1;
+      }
+    },
+
+    toggleMute() {
+      this.muted = !this.muted;
+      if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(this.muted ? 0 : 0.105, this.ctx.currentTime, 0.03);
+      }
+    },
+
+    playPeel(pitchOffset = 0) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastPeelTime < 0.05) return;
+      this.lastPeelTime = now;
+
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(920 + Math.random() * 480 + pitchOffset * 80, now);
+        filter.Q.value = 2.2;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.01, now);
+        g.gain.linearRampToValueAtTime(0.3, now + 0.014);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+        src.connect(filter);
+        filter.connect(g);
+        g.connect(this.master);
+        src.start(now);
+        src.stop(now + 0.095);
+      }
+
+      const osc = this.ctx.createOscillator();
+      const g2 = this.ctx.createGain();
+      osc.type = 'sine';
+      const baseFreq = 520 + ((Math.floor(now * 13) % 6) * 55) + pitchOffset * 40;
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.06);
+      g2.gain.setValueAtTime(0.21, now);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      osc.connect(g2);
+      g2.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    },
+
+    playBucketPop(fillRatio = 0.5) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastPopTime < 0.06) return;
+      this.lastPopTime = now;
+
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const f = 330 + fillRatio * 280 + Math.random() * 40;
+      osc.frequency.setValueAtTime(f * 0.72, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.45, now + 0.075);
+      g.gain.setValueAtTime(0.26, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.095);
+    },
+
+    playObjectStripped(kind) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const notes = kind === 'sun' ? [660, 587, 523] :
+                    kind === 'animal' ? [587, 784] : [523, 659];
+      notes.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + i * 0.055);
+        g.gain.setValueAtTime(0.25, now + i * 0.055);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.16);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now + i * 0.055);
+        osc.stop(now + i * 0.055 + 0.17);
+      });
+    },
+
+    playChain(step = 0) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+      const freq = scale[Math.min(step, scale.length - 1)];
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.3, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    },
+
+    playPreviewChime() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      [659.25, 880].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + i * 0.09);
+        g.gain.setValueAtTime(0.24, now + i * 0.09);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.28);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now + i * 0.09);
+        osc.stop(now + i * 0.09 + 0.3);
+      });
+    },
+
+    playPageTurn() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1400, now);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.36, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        src.connect(filter);
+        filter.connect(g);
+        g.connect(this.master);
+        src.start(now);
+        src.stop(now + 0.15);
+      }
+      [440, 554.37, 659.25].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now + i * 0.07);
+        g.gain.setValueAtTime(0.26, now + i * 0.07);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.28);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now + i * 0.07);
+        osc.stop(now + i * 0.07 + 0.3);
+      });
+    },
+
+    playStageClear() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const melody = [523.25, 659.25, 783.99, 1046.5];
+      melody.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now + i * 0.095);
+        g.gain.setValueAtTime(0.33, now + i * 0.095);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.095 + 0.34);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now + i * 0.095);
+        osc.stop(now + i * 0.095 + 0.36);
+      });
+    },
+
+    playExplosion() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const chord = [261.63, 329.63, 392.0, 523.25, 659.25, 783.99, 1046.5, 1318.5];
+      chord.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i % 2 === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(f, now + i * 0.06);
+        g.gain.setValueAtTime(0.34, now + i * 0.06);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.52);
+        osc.connect(g);
+        g.connect(this.master);
+        osc.start(now + i * 0.06);
+        osc.stop(now + i * 0.06 + 0.55);
+      });
+    },
+
+    playChaosBoing() {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const f = 330 + Math.random() * 350;
+      osc.frequency.setValueAtTime(f * 0.65, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.5, now + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.1, now + 0.22);
+      g.gain.setValueAtTime(0.32, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+  };
+
+  // =========================================================================
+  // 3. 色ユーティリティ・カオス配色
+  // =========================================================================
+  function hueDiff(h1, h2) {
+    const d = Math.abs(h1 - h2) % 360;
+    return d > 180 ? 360 - d : d;
+  }
+
+  function hsl(h, s, l) {
+    return `hsl(${((h % 360) + 360) % 360}, ${s}%, ${l}%)`;
+  }
+
+  const CHAOS_SWATCHES = [
+    { main: '#ff2442', sub: '#ffe600', hue: 352 },
+    { main: '#2979ff', sub: '#76ff03', hue: 217 },
+    { main: '#00e676', sub: '#ff4081', hue: 150 },
+    { main: '#aa00ff', sub: '#ffd600', hue: 280 },
+    { main: '#ff9100', sub: '#00e5ff', hue: 34 },
+    { main: '#ff4081', sub: '#1de9b6', hue: 340 },
+    { main: '#00b0ff', sub: '#ff6d00', hue: 199 },
+    { main: '#c6ff00', sub: '#d500f9', hue: 73 }
+  ];
+
+  // =========================================================================
+  // 4. ゲーム全体の状態・蓄積・次場面予告＆ページめくりシステム
+  //    （開始画面なし：開いた瞬間に phase = 'play' で色とりどりの朝の村が始まる）
+  // =========================================================================
+  const BUCKET_POS = { x: 1168, y: 754, w: 126, h: 138 };
+
+  const state = {
+    phase: 'play',           // 'play' | 'vacuumFinish' | 'stageClear' | 'pageTurn' | 'bucketBurst' | 'chaos'
+    stageIdx: 0,             // 0:朝の村, 1:昼の森, 2:夕方の海辺, 3:夜の星空の町
+    time: 0,
+    idleTime: 0,
+    phaseTimer: 0,
+
+    // 半分ほど色を奪ったときの「次場面の予告（右端のページめくれ覗き）」と進行状態
+    stolenFraction: 0,       // 0.0 -> 1.0 (この場面で奪った色の割合)
+    previewShown: false,     // 45%到達で右端がペロッとめくれて次の場面が覗く
+    previewBounce: 0,
+
+    // 場面切り替えの絵本ページめくり演出用
+    nextItems: [],
+    turnProgress: 0,         // 0.0 -> 1.0 (右から左へ新しい色とりどりの場面が広がる)
+    stageArrivalBanner: 1.0, // 場面到着時の時間帯エンブレム演出 (朝・昼・夕・夜がはっきり分かる)
+
+    // 蓄積(a): バケツに吸い込まれた色の層
+    bucketLayers: [],
+    totalColorStolen: 0,
+    totalChainCount: 0,
+    bucketSquash: 0,
+    bucketShake: 0,
+
+    // 蓄積(b): 真っ白になった場面の線画コレクション（最初は空枠を出さず、クリアした分だけ実際に溜まる）
+    collectedCount: 0,
+    collectedStages: [],     // クリア済みの stageIdx 配列
+    flyingCard: null,
+
+    // カオス逆転モード用
+    chaosRevealRadius: 0,
+    chaosSeed: 0,
+
+    // ステージ内オブジェクト＆エフェクト
+    items: [],
+    scraps: [],
+    chainArcs: [],
+    seepRings: [],
+    ambientParticles: [],
+    touchRipples: []
+  };
+
+  // =========================================================================
+  // 5. 4つの時間帯ステージ定義 (物量: 各24〜25個・計97個、動物11種、大型27個、飾り44個)
+  //    ※雲もすべて真っ白なふわふわ塗り＋陰影を持ち、色を奪う対象として統一
+  // =========================================================================
+  function makeItem(def) {
+    return Object.assign({
+      id: Math.random().toString(36).slice(2),
+      type: 'flower',
+      category: 'decor',
+      x: 640,
+      y: 440,
+      baseX: def.x,
+      baseY: def.y,
+      r: 48,
+      scale: 1,
+      color: '#ff5252',
+      subColor: '#ffd740',
+      hue: 0,
+      chaosMain: '#00e676',
+      chaosSub: '#ff4081',
+      chaosPattern: 0,
+      colorRatio: 1.0,
+      peels: [],
+      stripped: false,
+      popScale: 1.0,
+      chainFlash: 0,
+      lastTouchTime: -10,
+      walkRange: 0,
+      walkSpeed: 0.7,
+      walkPhase: Math.random() * Math.PI * 2,
+      facing: 1,
+      z: def.y
+    }, def);
+  }
+
+  function buildStageItems(stageIdx) {
+    const list = [];
+    if (stageIdx === 0) {
+      // 【段階1：朝の村】(24個) — カオス時は「空が緑・太陽が青・ウサギが赤」
+      list.push(
+        makeItem({ type: 'sun', category: 'large', x: 960, y: 145, r: 84, color: '#ffb300', subColor: '#fff176', hue: 43, chaosMain: '#1e88e5', chaosSub: '#80d8ff', z: 20 }),
+        // 雲：真っ白でふわふわな立体塗り（subColorに空色の優しい陰影）で色を奪える対象
+        makeItem({ type: 'cloud', category: 'decor', x: 265, y: 135, r: 64, color: '#ffffff', subColor: '#cae9ff', hue: 202, chaosMain: '#ff80ab', chaosSub: '#ea80fc', walkRange: 35, walkSpeed: 0.25, z: 25 }),
+        makeItem({ type: 'cloud', category: 'decor', x: 555, y: 112, r: 58, color: '#ffffff', subColor: '#d4eeff', hue: 205, chaosMain: '#ffd740', chaosSub: '#ff6e40', walkRange: 40, walkSpeed: 0.2, z: 25 }),
+        makeItem({ type: 'cloud', category: 'decor', x: 765, y: 182, r: 54, color: '#ffffff', subColor: '#c5e7ff', hue: 200, chaosMain: '#b388ff', chaosSub: '#ffff8d', walkRange: 30, walkSpeed: 0.22, z: 25 }),
+
+        // 大きな物 (風車・赤い屋根の家・納屋・木3本)
+        makeItem({ type: 'windmill', category: 'large', x: 205, y: 410, r: 96, color: '#ffb74d', subColor: '#e53935', hue: 35, chaosMain: '#00e5ff', chaosSub: '#d500f9', z: 410 }),
+        makeItem({ type: 'house', category: 'large', x: 470, y: 445, r: 98, color: '#ff4b4b', subColor: '#fff3e0', hue: 0, chaosMain: '#aa00ff', chaosSub: '#c6ff00', z: 445 }),
+        makeItem({ type: 'barn', category: 'large', x: 855, y: 435, r: 94, color: '#42a5f5', subColor: '#ffe082', hue: 207, chaosMain: '#ff9100', chaosSub: '#1de9b6', z: 435 }),
+        makeItem({ type: 'appleTree', category: 'large', x: 675, y: 425, r: 96, color: '#43a047', subColor: '#ff3d00', hue: 123, chaosMain: '#ff4081', chaosSub: '#00e5ff', z: 425 }),
+        makeItem({ type: 'oakTree', category: 'large', x: 1055, y: 455, r: 88, color: '#66bb6a', subColor: '#8d6e63', hue: 123, chaosMain: '#7c4dff', chaosSub: '#ffd600', z: 455 }),
+        makeItem({ type: 'oakTree', category: 'large', x: 95, y: 495, r: 80, color: '#4caf50', subColor: '#795548', hue: 122, chaosMain: '#00b0ff', chaosSub: '#ff4081', z: 495 }),
+
+        // 飾り (柵・ポスト・茂み・風船・花)
+        makeItem({ type: 'fence', category: 'decor', x: 335, y: 520, r: 56, color: '#ffb74d', subColor: '#ffe0b2', hue: 36, chaosMain: '#18ffff', chaosSub: '#ff4081', z: 520 }),
+        makeItem({ type: 'mailbox', category: 'decor', x: 585, y: 530, r: 48, color: '#ef5350', subColor: '#90caf9', hue: 2, chaosMain: '#76ff03', chaosSub: '#aa00ff', z: 530 }),
+        makeItem({ type: 'bush', category: 'decor', x: 760, y: 540, r: 50, color: '#43a047', subColor: '#a5d6a7', hue: 123, chaosMain: '#ff6d00', chaosSub: '#ffff00', z: 540 }),
+        makeItem({ type: 'bush', category: 'decor', x: 985, y: 555, r: 50, color: '#2e7d32', subColor: '#81c784', hue: 123, chaosMain: '#d500f9', chaosSub: '#00e676', z: 555 }),
+        makeItem({ type: 'balloon', category: 'decor', x: 380, y: 345, r: 48, color: '#ff4081', subColor: '#ffd740', hue: 340, chaosMain: '#2979ff', chaosSub: '#76ff03', z: 345 }),
+        makeItem({ type: 'flower', category: 'decor', x: 155, y: 690, r: 44, color: '#ff5252', subColor: '#ffd600', hue: 0, chaosMain: '#2979ff', chaosSub: '#ff80ab', z: 690 }),
+        makeItem({ type: 'flower', category: 'decor', x: 255, y: 735, r: 44, color: '#ffca28', subColor: '#ff7043', hue: 45, chaosMain: '#aa00ff', chaosSub: '#00e676', z: 735 }),
+        makeItem({ type: 'flower', category: 'decor', x: 790, y: 725, r: 44, color: '#ec407a', subColor: '#ffee58', hue: 340, chaosMain: '#00e5ff', chaosSub: '#ff3d00', z: 725 }),
+        makeItem({ type: 'flower', category: 'decor', x: 930, y: 700, r: 44, color: '#ab47bc', subColor: '#fff176', hue: 291, chaosMain: '#ffea00', chaosSub: '#2979ff', z: 700 }),
+
+        // 動物 (ウサギ×2・イヌ・ことり×2)
+        makeItem({ type: 'rabbit', category: 'animal', x: 390, y: 660, r: 58, color: '#ffb2cc', subColor: '#ff80ab', hue: 340, chaosMain: '#ff1744', chaosSub: '#ffe57f', walkRange: 85, walkSpeed: 1.35, z: 660 }),
+        makeItem({ type: 'rabbit', category: 'animal', x: 640, y: 715, r: 56, color: '#ffd180', subColor: '#ff9e80', hue: 34, chaosMain: '#ff1744', chaosSub: '#80d8ff', walkRange: 75, walkSpeed: 1.15, z: 715 }),
+        makeItem({ type: 'dog', category: 'animal', x: 880, y: 635, r: 60, color: '#ff8a65', subColor: '#ffe0b2', hue: 14, chaosMain: '#00e5ff', chaosSub: '#ffeb3b', walkRange: 95, walkSpeed: 1.1, z: 635 }),
+        makeItem({ type: 'bird', category: 'animal', x: 430, y: 245, r: 48, color: '#29b6f6', subColor: '#ffee58', hue: 199, chaosMain: '#ff9100', chaosSub: '#ea80fc', walkRange: 110, walkSpeed: 1.4, z: 245 }),
+        makeItem({ type: 'bird', category: 'animal', x: 750, y: 265, r: 48, color: '#ffca28', subColor: '#ff7043', hue: 45, chaosMain: '#00e676', chaosSub: '#ff4081', walkRange: 100, walkSpeed: 1.25, z: 265 })
+      );
+    } else if (stageIdx === 1) {
+      // 【段階2：昼の森】(24個)
+      list.push(
+        makeItem({ type: 'sun', category: 'large', x: 635, y: 125, r: 80, color: '#ffd600', subColor: '#fff9c4', hue: 50, chaosMain: '#d500f9', chaosSub: '#00e676', z: 20 }),
+        makeItem({ type: 'giantTree', category: 'large', x: 245, y: 375, r: 120, color: '#2e7d32', subColor: '#8d6e63', hue: 122, chaosMain: '#ff4081', chaosSub: '#ffd600', z: 375 }),
+        makeItem({ type: 'mushroomHouse', category: 'large', x: 930, y: 430, r: 98, color: '#ef5350', subColor: '#fff8e1', hue: 2, chaosMain: '#2979ff', chaosSub: '#c6ff00', z: 430 }),
+        makeItem({ type: 'pineTree', category: 'large', x: 470, y: 390, r: 86, color: '#00897b', subColor: '#6d4c41', hue: 174, chaosMain: '#ff9100', chaosSub: '#e040fb', z: 390 }),
+        makeItem({ type: 'pineTree', category: 'large', x: 1115, y: 410, r: 86, color: '#388e3c', subColor: '#6d4c41', hue: 123, chaosMain: '#00e5ff', chaosSub: '#ff1744', z: 410 }),
+        makeItem({ type: 'oakTree', category: 'large', x: 740, y: 385, r: 90, color: '#689f38', subColor: '#795548', hue: 88, chaosMain: '#651fff', chaosSub: '#ffea00', z: 385 }),
+        makeItem({ type: 'bridge', category: 'large', x: 610, y: 585, r: 80, color: '#a1887f', subColor: '#ffcc80', hue: 25, chaosMain: '#00e676', chaosSub: '#ff4081', z: 560 }),
+
+        // ふわふわ白い雲＆森の飾り
+        makeItem({ type: 'cloud', category: 'decor', x: 410, y: 138, r: 58, color: '#ffffff', subColor: '#d0f0da', hue: 135, chaosMain: '#ff80ab', chaosSub: '#ffe57f', walkRange: 30, walkSpeed: 0.22, z: 24 }),
+        makeItem({ type: 'cloud', category: 'decor', x: 890, y: 146, r: 60, color: '#ffffff', subColor: '#c9efe3', hue: 155, chaosMain: '#ffd740', chaosSub: '#40c4ff', walkRange: 35, walkSpeed: 0.2, z: 24 }),
+        makeItem({ type: 'miniMushroom', category: 'decor', x: 135, y: 615, r: 44, color: '#ff5252', subColor: '#ffffff', hue: 0, chaosMain: '#00e5ff', chaosSub: '#ffd600', z: 615 }),
+        makeItem({ type: 'miniMushroom', category: 'decor', x: 825, y: 545, r: 44, color: '#ab47bc', subColor: '#fff59d', hue: 291, chaosMain: '#76ff03', chaosSub: '#ff1744', z: 545 }),
+        makeItem({ type: 'miniMushroom', category: 'decor', x: 1045, y: 590, r: 44, color: '#ffa726', subColor: '#ffffff', hue: 36, chaosMain: '#2979ff', chaosSub: '#ffff00', z: 590 }),
+        makeItem({ type: 'berryBush', category: 'decor', x: 375, y: 515, r: 52, color: '#43a047', subColor: '#ff1744', hue: 123, chaosMain: '#ffea00', chaosSub: '#651fff', z: 515 }),
+        makeItem({ type: 'berryBush', category: 'decor', x: 1150, y: 545, r: 50, color: '#2e7d32', subColor: '#f50057', hue: 123, chaosMain: '#ff4081', chaosSub: '#00e5ff', z: 545 }),
+        makeItem({ type: 'lotus', category: 'decor', x: 525, y: 715, r: 46, color: '#66bb6a', subColor: '#f48fb1', hue: 340, chaosMain: '#ffd600', chaosSub: '#2979ff', z: 715 }),
+        makeItem({ type: 'lotus', category: 'decor', x: 695, y: 755, r: 46, color: '#4caf50', subColor: '#ff80ab', hue: 340, chaosMain: '#ff3d00', chaosSub: '#00e5ff', z: 755 }),
+        makeItem({ type: 'flower', category: 'decor', x: 225, y: 745, r: 44, color: '#ffd54f', subColor: '#ff7043', hue: 45, chaosMain: '#d500f9', chaosSub: '#76ff03', z: 745 }),
+        makeItem({ type: 'flower', category: 'decor', x: 935, y: 735, r: 44, color: '#4fc3f7', subColor: '#fff176', hue: 199, chaosMain: '#ff1744', chaosSub: '#c6ff00', z: 735 }),
+
+        // 動物 (クマ・シカ・リス×2・フクロウ・ことり)
+        makeItem({ type: 'bear', category: 'animal', x: 325, y: 655, r: 68, color: '#a1663f', subColor: '#ffe0b2', hue: 24, chaosMain: '#00e676', chaosSub: '#ff4081', walkRange: 70, walkSpeed: 0.85, z: 655 }),
+        makeItem({ type: 'deer', category: 'animal', x: 855, y: 655, r: 66, color: '#d88c4a', subColor: '#fff3e0', hue: 28, chaosMain: '#2979ff', chaosSub: '#ffd600', walkRange: 80, walkSpeed: 0.95, z: 655 }),
+        makeItem({ type: 'squirrel', category: 'animal', x: 475, y: 600, r: 50, color: '#ff8a50', subColor: '#ffe0b2', hue: 20, chaosMain: '#aa00ff', chaosSub: '#00e5ff', walkRange: 65, walkSpeed: 1.5, z: 600 }),
+        makeItem({ type: 'squirrel', category: 'animal', x: 1020, y: 675, r: 50, color: '#f57c00', subColor: '#ffe082', hue: 31, chaosMain: '#ff1744', chaosSub: '#76ff03', walkRange: 60, walkSpeed: 1.45, z: 675 }),
+        makeItem({ type: 'owl', category: 'animal', x: 265, y: 295, r: 48, color: '#8d6e63', subColor: '#ffe082', hue: 18, chaosMain: '#ffea00', chaosSub: '#d500f9', walkRange: 0, walkSpeed: 1, z: 390 }),
+        makeItem({ type: 'bird', category: 'animal', x: 640, y: 255, r: 48, color: '#26c6da', subColor: '#fff176', hue: 187, chaosMain: '#ff3d00', chaosSub: '#c6ff00', walkRange: 105, walkSpeed: 1.35, z: 255 })
+      );
+    } else if (stageIdx === 2) {
+      // 【段階3：夕方の海辺】(24個)
+      list.push(
+        makeItem({ type: 'sun', category: 'large', x: 640, y: 265, r: 86, color: '#ff5722', subColor: '#ffcc80', hue: 14, chaosMain: '#00e676', chaosSub: '#ff4081', z: 15 }),
+        makeItem({ type: 'lighthouse', category: 'large', x: 180, y: 350, r: 102, color: '#ef5350', subColor: '#ffffff', hue: 2, chaosMain: '#aa00ff', chaosSub: '#c6ff00', z: 350 }),
+        makeItem({ type: 'sailboat', category: 'large', x: 460, y: 420, r: 86, color: '#ffca28', subColor: '#29b6f6', hue: 45, chaosMain: '#ff1744', chaosSub: '#00e5ff', walkRange: 65, walkSpeed: 0.55, z: 420 }),
+        makeItem({ type: 'beachHut', category: 'large', x: 1015, y: 505, r: 92, color: '#26c6da', subColor: '#ff7043', hue: 187, chaosMain: '#ffd600', chaosSub: '#d500f9', z: 505 }),
+        makeItem({ type: 'palmTree', category: 'large', x: 85, y: 535, r: 90, color: '#66bb6a', subColor: '#a1887f', hue: 122, chaosMain: '#ff4081', chaosSub: '#2979ff', z: 535 }),
+        makeItem({ type: 'palmTree', category: 'large', x: 1155, y: 490, r: 90, color: '#43a047', subColor: '#8d6e63', hue: 123, chaosMain: '#00e5ff', chaosSub: '#ff9100', z: 490 }),
+
+        // 夕焼けを映した白くふわふわの雲＆海辺の飾り
+        makeItem({ type: 'cloud', category: 'decor', x: 340, y: 135, r: 62, color: '#fff8f2', subColor: '#ffc2a8', hue: 18, chaosMain: '#76ff03', chaosSub: '#2979ff', walkRange: 35, walkSpeed: 0.2, z: 18 }),
+        makeItem({ type: 'cloud', category: 'decor', x: 920, y: 138, r: 64, color: '#fff8f4', subColor: '#ffb8c9', hue: 345, chaosMain: '#00e5ff', chaosSub: '#ffea00', walkRange: 40, walkSpeed: 0.22, z: 18 }),
+        makeItem({ type: 'cloud', category: 'decor', x: 1110, y: 215, r: 54, color: '#fff7fb', subColor: '#e2bee8', hue: 290, chaosMain: '#ff6d00', chaosSub: '#76ff03', walkRange: 25, walkSpeed: 0.18, z: 18 }),
+        makeItem({ type: 'umbrella', category: 'decor', x: 765, y: 590, r: 70, color: '#ff4081', subColor: '#fff176', hue: 340, chaosMain: '#2979ff', chaosSub: '#00e676', z: 590 }),
+        makeItem({ type: 'beachBall', category: 'decor', x: 655, y: 655, r: 44, color: '#ff5252', subColor: '#40c4ff', hue: 0, chaosMain: '#c6ff00', chaosSub: '#aa00ff', z: 655 }),
+        makeItem({ type: 'shell', category: 'decor', x: 205, y: 715, r: 42, color: '#f48fb1', subColor: '#fff59d', hue: 340, chaosMain: '#00e5ff', chaosSub: '#ff3d00', z: 715 }),
+        makeItem({ type: 'shell', category: 'decor', x: 515, y: 735, r: 42, color: '#80deea', subColor: '#ffe082', hue: 187, chaosMain: '#ff1744', chaosSub: '#ffd600', z: 735 }),
+        makeItem({ type: 'shell', category: 'decor', x: 895, y: 740, r: 42, color: '#ffcc80', subColor: '#ff8a80', hue: 36, chaosMain: '#76ff03', chaosSub: '#d500f9', z: 740 }),
+        makeItem({ type: 'starfish', category: 'decor', x: 355, y: 755, r: 44, color: '#ff7043', subColor: '#fff176', hue: 14, chaosMain: '#2979ff', chaosSub: '#00e676', z: 755 }),
+        makeItem({ type: 'starfish', category: 'decor', x: 755, y: 745, r: 44, color: '#ffd54f', subColor: '#ff8a65', hue: 45, chaosMain: '#d500f9', chaosSub: '#00e5ff', z: 745 }),
+        makeItem({ type: 'balloon', category: 'decor', x: 925, y: 420, r: 46, color: '#7c4dff', subColor: '#ff80ab', hue: 262, chaosMain: '#76ff03', chaosSub: '#ff3d00', z: 420 }),
+
+        // 動物 (クジラ・ウミガメ×2・カニ×2・カモメ×2)
+        makeItem({ type: 'whale', category: 'animal', x: 825, y: 425, r: 86, color: '#42a5f5', subColor: '#e3f2fd', hue: 207, chaosMain: '#ffd600', chaosSub: '#ff4081', walkRange: 80, walkSpeed: 0.6, z: 425 }),
+        makeItem({ type: 'turtle', category: 'animal', x: 315, y: 525, r: 56, color: '#43a047', subColor: '#dce775', hue: 123, chaosMain: '#ff4081', chaosSub: '#00e5ff', walkRange: 70, walkSpeed: 0.75, z: 525 }),
+        makeItem({ type: 'turtle', category: 'animal', x: 585, y: 530, r: 52, color: '#26a69a', subColor: '#fff176', hue: 174, chaosMain: '#aa00ff', chaosSub: '#c6ff00', walkRange: 65, walkSpeed: 0.7, z: 530 }),
+        makeItem({ type: 'crab', category: 'animal', x: 280, y: 665, r: 50, color: '#ff3d00', subColor: '#ffd180', hue: 14, chaosMain: '#2979ff', chaosSub: '#76ff03', walkRange: 65, walkSpeed: 1.35, z: 665 }),
+        makeItem({ type: 'crab', category: 'animal', x: 960, y: 675, r: 50, color: '#ff5252', subColor: '#ffe57f', hue: 0, chaosMain: '#00e676', chaosSub: '#d500f9', walkRange: 60, walkSpeed: 1.25, z: 675 }),
+        makeItem({ type: 'bird', category: 'animal', x: 515, y: 185, r: 48, color: '#ffb74d', subColor: '#ffffff', hue: 36, chaosMain: '#00e5ff', chaosSub: '#ff1744', walkRange: 110, walkSpeed: 1.3, z: 185 }),
+        makeItem({ type: 'bird', category: 'animal', x: 785, y: 205, r: 48, color: '#ff8a65', subColor: '#fff9c4', hue: 14, chaosMain: '#c6ff00', chaosSub: '#651fff', walkRange: 100, walkSpeed: 1.2, z: 205 })
+      );
+    } else {
+      // 【段階4：夜の星空の町】(25個)
+      list.push(
+        makeItem({ type: 'moon', category: 'large', x: 985, y: 145, r: 80, color: '#ffee58', subColor: '#fff9c4', hue: 54, chaosMain: '#00e676', chaosSub: '#ff4081', z: 18 }),
+        makeItem({ type: 'clockTower', category: 'large', x: 615, y: 375, r: 106, color: '#7e57c2', subColor: '#ffd54f', hue: 262, chaosMain: '#ff1744', chaosSub: '#c6ff00', z: 375 }),
+        makeItem({ type: 'bakery', category: 'large', x: 285, y: 450, r: 96, color: '#ff7043', subColor: '#ffe082', hue: 14, chaosMain: '#00e5ff', chaosSub: '#d500f9', z: 450 }),
+        makeItem({ type: 'house', category: 'large', x: 935, y: 455, r: 94, color: '#26a69a', subColor: '#fff59d', hue: 174, chaosMain: '#ff9100', chaosSub: '#2979ff', z: 455 }),
+        makeItem({ type: 'train', category: 'large', x: 480, y: 585, r: 86, color: '#ef5350', subColor: '#ffd54f', hue: 2, chaosMain: '#aa00ff', chaosSub: '#00e676', walkRange: 220, walkSpeed: 0.65, z: 585 }),
+        makeItem({ type: 'pineTree', category: 'large', x: 105, y: 465, r: 84, color: '#2e7d32', subColor: '#795548', hue: 122, chaosMain: '#ff4081', chaosSub: '#ffd600', z: 465 }),
+        makeItem({ type: 'pineTree', category: 'large', x: 1135, y: 470, r: 84, color: '#00897b', subColor: '#6d4c41', hue: 174, chaosMain: '#2979ff', chaosSub: '#76ff03', z: 470 }),
+
+        // 飾り (星・夜雲・ガーランド・街灯・風船・花)
+        makeItem({ type: 'cloud', category: 'decor', x: 295, y: 185, r: 56, color: '#f4f7ff', subColor: '#b7c5f7', hue: 226, chaosMain: '#ffea00', chaosSub: '#ff4081', walkRange: 28, walkSpeed: 0.2, z: 19 }),
+        makeItem({ type: 'star', category: 'decor', x: 165, y: 115, r: 42, color: '#ffd600', subColor: '#ffff8d', hue: 50, chaosMain: '#ff1744', chaosSub: '#00e5ff', z: 20 }),
+        makeItem({ type: 'star', category: 'decor', x: 395, y: 95, r: 44, color: '#ffab40', subColor: '#ffe57f', hue: 34, chaosMain: '#00e676', chaosSub: '#d500f9', z: 20 }),
+        makeItem({ type: 'star', category: 'decor', x: 535, y: 145, r: 40, color: '#40c4ff', subColor: '#e1f5fe', hue: 199, chaosMain: '#ffd600', chaosSub: '#ff4081', z: 20 }),
+        makeItem({ type: 'star', category: 'decor', x: 765, y: 105, r: 44, color: '#ff80ab', subColor: '#fce4ec', hue: 340, chaosMain: '#76ff03', chaosSub: '#2979ff', z: 20 }),
+        makeItem({ type: 'star', category: 'decor', x: 1145, y: 175, r: 42, color: '#ffee58', subColor: '#ffffff', hue: 54, chaosMain: '#aa00ff', chaosSub: '#00e5ff', z: 20 }),
+        makeItem({ type: 'garland', category: 'decor', x: 445, y: 390, r: 60, color: '#ff4081', subColor: '#ffd740', hue: 340, chaosMain: '#00e676', chaosSub: '#2979ff', z: 390 }),
+        makeItem({ type: 'garland', category: 'decor', x: 780, y: 390, r: 60, color: '#00e5ff', subColor: '#ffab40', hue: 187, chaosMain: '#ff1744', chaosSub: '#c6ff00', z: 390 }),
+        makeItem({ type: 'lamp', category: 'decor', x: 175, y: 545, r: 54, color: '#ffd54f', subColor: '#546e7a', hue: 45, chaosMain: '#d500f9', chaosSub: '#76ff03', z: 545 }),
+        makeItem({ type: 'lamp', category: 'decor', x: 760, y: 535, r: 54, color: '#ffd54f', subColor: '#546e7a', hue: 45, chaosMain: '#00e5ff', chaosSub: '#ff3d00', z: 535 }),
+        makeItem({ type: 'lamp', category: 'decor', x: 1055, y: 545, r: 54, color: '#ffd54f', subColor: '#546e7a', hue: 45, chaosMain: '#ff4081', chaosSub: '#ffd600', z: 545 }),
+        makeItem({ type: 'balloon', category: 'decor', x: 840, y: 345, r: 46, color: '#ff5252', subColor: '#ffd740', hue: 0, chaosMain: '#2979ff', chaosSub: '#76ff03', z: 345 }),
+        makeItem({ type: 'flower', category: 'decor', x: 175, y: 725, r: 44, color: '#ea80fc', subColor: '#fff59d', hue: 291, chaosMain: '#00e676', chaosSub: '#ff3d00', z: 725 }),
+        makeItem({ type: 'flower', category: 'decor', x: 965, y: 720, r: 44, color: '#40c4ff', subColor: '#ffd740', hue: 199, chaosMain: '#ff1744', chaosSub: '#c6ff00', z: 720 }),
+
+        // 動物 (ネコ×2・フクロウ・イヌ・ウサギ)
+        makeItem({ type: 'cat', category: 'animal', x: 345, y: 695, r: 56, color: '#ffb74d', subColor: '#fff3e0', hue: 36, chaosMain: '#00e5ff', chaosSub: '#ff4081', walkRange: 85, walkSpeed: 1.05, z: 695 }),
+        makeItem({ type: 'cat', category: 'animal', x: 825, y: 690, r: 56, color: '#ba68c8', subColor: '#f3e5f5', hue: 291, chaosMain: '#c6ff00', chaosSub: '#ff1744', walkRange: 80, walkSpeed: 1.1, z: 690 }),
+        makeItem({ type: 'owl', category: 'animal', x: 1135, y: 380, r: 48, color: '#ffa726', subColor: '#fff9c4', hue: 36, chaosMain: '#00e676', chaosSub: '#2979ff', walkRange: 0, walkSpeed: 1, z: 475 }),
+        makeItem({ type: 'dog', category: 'animal', x: 595, y: 725, r: 58, color: '#90caf9', subColor: '#ffffff', hue: 207, chaosMain: '#ff9100', chaosSub: '#d500f9', walkRange: 90, walkSpeed: 1.15, z: 725 })
+      );
+    }
+
+    list.forEach((it, idx) => {
+      it.chaosPattern = idx % 3;
+    });
+    return list;
+  }
+
+  function resetBgMask() {
+    bgMaskCtx.globalCompositeOperation = 'source-over';
+    bgMaskCtx.fillStyle = '#ffffff';
+    bgMaskCtx.fillRect(0, 0, MASK_W, MASK_H);
+    bgGrid.fill(1);
+    bgColorRatio = 1.0;
+  }
+
+  function loadStage(idx) {
+    state.stageIdx = idx;
+    state.items = buildStageItems(idx);
+    state.scraps = [];
+    state.chainArcs = [];
+    state.seepRings = [];
+    state.ambientParticles = [];
+    state.stolenFraction = 0;
+    state.previewShown = false;
+    state.previewBounce = 0;
+    state.stageArrivalBanner = 1.0;
+    resetBgMask();
+  }
+
+  // =========================================================================
+  // 6. 背景描画 (カラー / 真っ白な線画 / カオス逆転色)
+  // =========================================================================
+  function getStageBgColors(stageIdx, mode) {
+    if (mode === 'chaos') {
+      const shift = state.chaosSeed;
+      if (stageIdx === 0 && shift === 0) {
+        return {
+          skyTop: '#2ecc71', skyBot: '#a8ff78',
+          hill1: '#ff6bcb', hill2: '#ffb86c',
+          ground: '#c471ed', subGround: '#12c2e9'
+        };
+      }
+      const baseH = (stageIdx * 95 + shift * 73 + 115) % 360;
+      return {
+        skyTop: hsl(baseH, 82, 54),
+        skyBot: hsl(baseH + 45, 88, 72),
+        hill1: hsl(baseH + 135, 78, 60),
+        hill2: hsl(baseH + 190, 80, 62),
+        ground: hsl(baseH + 245, 76, 62),
+        subGround: hsl(baseH + 305, 84, 58)
+      };
+    }
+    if (stageIdx === 0) {
+      return {
+        skyTop: '#4fc3f7', skyBot: '#c8efff',
+        hill1: '#8ce06c', hill2: '#6fd254',
+        ground: '#5bc447', subGround: '#f3d59b'
+      };
+    }
+    if (stageIdx === 1) {
+      return {
+        skyTop: '#2eb872', skyBot: '#b6f0c6',
+        hill1: '#279357', hill2: '#48b461',
+        ground: '#57c24b', subGround: '#3fc5f0'
+      };
+    }
+    if (stageIdx === 2) {
+      return {
+        skyTop: '#ff6243', skyBot: '#ffd166',
+        hill1: '#c86dd7', hill2: '#2589bd',
+        ground: '#ffd97d', subGround: '#32a8e6'
+      };
+    }
+    return {
+      skyTop: '#18214f', skyBot: '#3d4b8c',
+      hill1: '#2b3668', hill2: '#37467d',
+      ground: '#596584', subGround: '#7986a8'
+    };
+  }
+
+  function sampleBgRepresentativeColor(wx, wy) {
+    const pal = getStageBgColors(state.stageIdx, 'color');
+    if (wy < 360) return { color: pal.skyTop, hue: state.stageIdx === 0 ? 198 : state.stageIdx === 1 ? 140 : state.stageIdx === 2 ? 16 : 230 };
+    if (wy < 540) return { color: pal.hill1, hue: state.stageIdx === 2 ? 205 : 118 };
+    return { color: pal.ground, hue: state.stageIdx === 2 ? 45 : state.stageIdx === 3 ? 225 : 115 };
+  }
+
+  function drawBackground(g, stageIdx, mode, t) {
+    const isLine = mode === 'line';
+    const pal = isLine ? null : getStageBgColors(stageIdx, mode);
+
+    g.save();
+    if (isLine) {
+      g.fillStyle = paperPattern || '#fbf8ef';
+      g.fillRect(BG_X, BG_Y, BG_W, BG_H);
+    } else {
+      const grad = g.createLinearGradient(0, BG_Y, 0, 520);
+      grad.addColorStop(0, pal.skyTop);
+      grad.addColorStop(1, pal.skyBot);
+      g.fillStyle = grad;
+      g.fillRect(BG_X, BG_Y, BG_W, BG_H);
+    }
+
+    if (mode === 'chaos' && state.bucketLayers.length >= 6) {
+      g.save();
+      g.globalAlpha = 0.22;
+      for (let i = 0; i < 16; i++) {
+        const px = ((i * 110 + t * 18) % 1480) - 100;
+        const py = 45 + (i % 4) * 78 + Math.sin(t * 1.4 + i) * 10;
+        g.fillStyle = state.bucketLayers[i % state.bucketLayers.length].color;
+        g.beginPath();
+        g.arc(px, py, 16 + (i % 3) * 8, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    if (stageIdx === 1 && !isLine) {
+      g.save();
+      g.globalAlpha = 0.17;
+      for (let i = 0; i < 5; i++) {
+        g.fillStyle = mode === 'chaos' ? '#fff59d' : '#fffde7';
+        const bx = 180 + i * 235 + Math.sin(t * 0.6 + i) * 25;
+        g.beginPath();
+        g.moveTo(bx, BG_Y);
+        g.lineTo(bx + 70, BG_Y);
+        g.lineTo(bx + 150, 560);
+        g.lineTo(bx - 30, 560);
+        g.closePath();
+        g.fill();
+      }
+      g.restore();
+    }
+
+    g.lineWidth = 3.2;
+    g.strokeStyle = '#3b3734';
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+
+    if (stageIdx === 2) {
+      g.beginPath();
+      g.moveTo(BG_X, 375);
+      g.lineTo(BG_X + BG_W, 375);
+      g.lineTo(BG_X + BG_W, 630);
+      g.lineTo(BG_X, 630);
+      g.closePath();
+      g.fillStyle = isLine ? '#fbf8ef' : pal.subGround;
+      g.fill();
+      if (isLine) g.stroke();
+
+      for (let row = 0; row < 3; row++) {
+        const wy = 420 + row * 56;
+        g.beginPath();
+        for (let x = BG_X; x <= BG_X + BG_W; x += 40) {
+          const wave = Math.sin(x * 0.025 + t * (1.8 + row * 0.3) + row) * 8;
+          if (x === BG_X) g.moveTo(x, wy + wave);
+          else g.lineTo(x, wy + wave);
+        }
+        g.strokeStyle = isLine ? 'rgba(59,55,52,0.55)' : 'rgba(255,255,255,0.55)';
+        g.lineWidth = 3;
+        g.stroke();
+      }
+
+      g.beginPath();
+      g.moveTo(BG_X, 585);
+      for (let x = BG_X; x <= BG_X + BG_W; x += 80) {
+        const sy = 585 + Math.sin(x * 0.008 + t * 1.1) * 14;
+        g.lineTo(x, sy);
+      }
+      g.lineTo(BG_X + BG_W, BG_Y + BG_H);
+      g.lineTo(BG_X, BG_Y + BG_H);
+      g.closePath();
+      g.fillStyle = isLine ? '#fbf8ef' : pal.ground;
+      g.fill();
+      g.strokeStyle = '#3b3734';
+      g.lineWidth = 3.2;
+      g.stroke();
+    } else {
+      g.beginPath();
+      g.moveTo(BG_X, 490);
+      g.quadraticCurveTo(260, 350, 660, 455);
+      g.quadraticCurveTo(1020, 345, BG_X + BG_W, 470);
+      g.lineTo(BG_X + BG_W, BG_Y + BG_H);
+      g.lineTo(BG_X, BG_Y + BG_H);
+      g.closePath();
+      g.fillStyle = isLine ? '#fbf8ef' : pal.hill1;
+      g.fill();
+      g.stroke();
+
+      g.beginPath();
+      g.moveTo(BG_X, 535);
+      g.quadraticCurveTo(420, 435, 830, 520);
+      g.quadraticCurveTo(1140, 460, BG_X + BG_W, 535);
+      g.lineTo(BG_X + BG_W, BG_Y + BG_H);
+      g.lineTo(BG_X, BG_Y + BG_H);
+      g.closePath();
+      g.fillStyle = isLine ? '#fbf8ef' : pal.hill2;
+      g.fill();
+      g.stroke();
+
+      g.beginPath();
+      g.moveTo(BG_X, 555);
+      g.quadraticCurveTo(640, 515, BG_X + BG_W, 560);
+      g.lineTo(BG_X + BG_W, BG_Y + BG_H);
+      g.lineTo(BG_X, BG_Y + BG_H);
+      g.closePath();
+      g.fillStyle = isLine ? '#fbf8ef' : pal.ground;
+      g.fill();
+      g.stroke();
+
+      if (stageIdx === 0) {
+        g.beginPath();
+        g.moveTo(465, 532);
+        g.bezierCurveTo(420, 640, 690, 700, 590, BG_Y + BG_H);
+        g.lineTo(750, BG_Y + BG_H);
+        g.bezierCurveTo(830, 690, 540, 635, 525, 532);
+        g.closePath();
+        g.fillStyle = isLine ? '#fbf8ef' : pal.subGround;
+        g.fill();
+        g.stroke();
+      } else if (stageIdx === 1) {
+        g.beginPath();
+        g.moveTo(565, 532);
+        g.bezierCurveTo(475, 650, 515, 760, 435, BG_Y + BG_H);
+        g.lineTo(740, BG_Y + BG_H);
+        g.bezierCurveTo(800, 750, 710, 645, 665, 532);
+        g.closePath();
+        g.fillStyle = isLine ? '#fbf8ef' : pal.subGround;
+        g.fill();
+        g.stroke();
+      } else if (stageIdx === 3) {
+        g.beginPath();
+        g.moveTo(BG_X, 608);
+        g.lineTo(BG_X + BG_W, 608);
+        g.moveTo(BG_X, 624);
+        g.lineTo(BG_X + BG_W, 624);
+        g.strokeStyle = isLine ? '#3b3734' : pal.subGround;
+        g.lineWidth = 3;
+        g.stroke();
+        for (let tx = -80; tx < 1400; tx += 36) {
+          g.beginPath();
+          g.moveTo(tx, 603);
+          g.lineTo(tx - 6, 629);
+          g.stroke();
+        }
+      }
+    }
+    g.restore();
+  }
+
+  // =========================================================================
+  // 7. オブジェクト個別描画 (ふわふわ立体塗りの雲を含む全種類)
+  // =========================================================================
+  function drawFaceEyes(g, x, y, gap, startled, t) {
+    g.fillStyle = '#2d2926';
+    g.strokeStyle = '#2d2926';
+    g.lineWidth = 2.4;
+    if (startled) {
+      [-1, 1].forEach(dir => {
+        g.fillStyle = '#ffffff';
+        g.beginPath();
+        g.arc(x + dir * gap, y, 6.2, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#2d2926';
+        g.beginPath();
+        g.arc(x + dir * gap, y, 2.3, 0, Math.PI * 2);
+        g.fill();
+      });
+      g.beginPath();
+      g.arc(x, y + 8, 3.2, 0, Math.PI * 2);
+      g.stroke();
+    } else {
+      const blink = Math.sin(t * 1.9 + x * 0.1) > 0.96;
+      [-1, 1].forEach(dir => {
+        if (blink) {
+          g.beginPath();
+          g.moveTo(x + dir * gap - 4, y);
+          g.lineTo(x + dir * gap + 4, y);
+          g.stroke();
+        } else {
+          g.beginPath();
+          g.arc(x + dir * gap, y, 3.3, 0, Math.PI * 2);
+          g.fill();
+        }
+      });
+      g.beginPath();
+      g.arc(x, y + 4, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
+      g.stroke();
+    }
+  }
+
+  function drawShockMarks(g, r) {
+    g.save();
+    g.strokeStyle = '#3b3734';
+    g.lineWidth = 2.4;
+    for (let i = -1; i <= 1; i++) {
+      const a = -Math.PI * 0.5 + i * 0.38;
+      g.beginPath();
+      g.moveTo(Math.cos(a) * (r + 6), Math.sin(a) * (r + 6));
+      g.lineTo(Math.cos(a) * (r + 15), Math.sin(a) * (r + 15));
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // 一筆書きのもこもこ雲パス（内部の丸の重なり線が一切出ない綺麗な絵本雲シルエット）
+  function traceFluffyCloudPath(g) {
+    g.beginPath();
+    g.moveTo(-42, 20);
+    g.bezierCurveTo(-62, 20, -64, -6, -42, -10);
+    g.bezierCurveTo(-44, -32, -18, -42, -4, -27);
+    g.bezierCurveTo(8, -44, 38, -36, 38, -12);
+    g.bezierCurveTo(60, -10, 60, 20, 38, 20);
+    g.closePath();
+  }
+
+  function renderItemGraphic(g, item, mode, t) {
+    const isLine = mode === 'line';
+    const isChaos = mode === 'chaos';
+    const frozen = isLine && item.stripped;
+    const c1 = isLine ? '#fbf8ef' : (isChaos ? item.chaosMain : item.color);
+    const c2 = isLine ? '#fbf8ef' : (isChaos ? item.chaosSub : item.subColor);
+    const wood = isLine ? '#fbf8ef' : (isChaos ? item.chaosSub : '#8d6e63');
+    const wall = isLine ? '#fbf8ef' : (isChaos ? item.chaosSub : '#fff6e5');
+
+    g.save();
+    g.strokeStyle = '#35312e';
+    g.lineWidth = 3.2;
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+
+    const sway = frozen ? 0 : Math.sin(t * 2.1 + item.baseX * 0.02) * 0.055;
+    const chaosBounce = isChaos ? 1 + Math.sin(t * 5.2 + item.baseX) * 0.05 : 1;
+    g.scale(chaosBounce * item.popScale, (2 - chaosBounce) * item.popScale);
+
+    switch (item.type) {
+      case 'sun': {
+        const shiverX = frozen ? Math.sin(t * 42) * 3.5 : 0;
+        const shiverY = frozen ? Math.cos(t * 37) * 2.5 : 0;
+        g.translate(shiverX, shiverY);
+        const rot = frozen ? 0 : t * 0.35;
+        g.save();
+        g.rotate(rot);
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          g.save();
+          g.rotate(a);
+          g.beginPath();
+          g.moveTo(-10, -52);
+          g.lineTo(0, -76 - (frozen ? 0 : Math.sin(t * 4 + i) * 4));
+          g.lineTo(10, -52);
+          g.closePath();
+          g.fillStyle = c2;
+          g.fill();
+          g.stroke();
+          g.restore();
+        }
+        g.restore();
+
+        g.beginPath();
+        g.arc(0, 0, 48, 0, Math.PI * 2);
+        g.fillStyle = c1;
+        g.fill();
+        g.stroke();
+
+        if (frozen) {
+          g.beginPath();
+          g.moveTo(-20, -8); g.lineTo(-10, -2); g.lineTo(-20, 4);
+          g.moveTo(20, -8); g.lineTo(10, -2); g.lineTo(20, 4);
+          g.stroke();
+          g.beginPath();
+          for (let x = -14; x <= 14; x += 7) {
+            const y = 16 + ((x / 7) % 2 === 0 ? -3 : 3);
+            if (x === -14) g.moveTo(x, y); else g.lineTo(x, y);
+          }
+          g.stroke();
+          drawShockMarks(g, 56);
+        } else {
+          drawFaceEyes(g, 0, -4, 15, false, t);
+          if (!isLine) {
+            g.fillStyle = 'rgba(255,105,135,0.45)';
+            g.beginPath(); g.arc(-23, 6, 7, 0, Math.PI * 2); g.fill();
+            g.beginPath(); g.arc(23, 6, 7, 0, Math.PI * 2); g.fill();
+          }
+        }
+        break;
+      }
+
+      case 'moon': {
+        const sx = frozen ? Math.sin(t * 40) * 3 : 0;
+        g.translate(sx, frozen ? 0 : Math.sin(t * 1.6) * 4);
+        g.beginPath();
+        g.arc(0, 0, 50, -Math.PI * 0.62, Math.PI * 0.62, false);
+        g.quadraticCurveTo(-8, 12, -16, -44);
+        g.closePath();
+        g.fillStyle = c1;
+        g.fill();
+        g.stroke();
+        if (frozen) {
+          g.beginPath();
+          g.moveTo(6, -8); g.lineTo(15, -3); g.lineTo(6, 2);
+          g.stroke();
+          drawShockMarks(g, 50);
+        } else {
+          g.fillStyle = '#2d2926';
+          g.beginPath(); g.arc(12, -5, 3.5, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(13, 8, 5, 0.1 * Math.PI, 0.85 * Math.PI); g.stroke();
+        }
+        break;
+      }
+
+      case 'cloud': {
+        // 欠陥3修正：丸を重ねた内部線のない、白くふわふわした立体塗りの雲（奪うと紙地の白線画になる）
+        const puff = frozen ? 1 : 1 + Math.sin(t * 1.8 + item.baseX) * 0.03;
+        g.scale(puff, 2 - puff);
+
+        if (isLine) {
+          traceFluffyCloudPath(g);
+          g.fillStyle = '#fbf8ef';
+          g.fill();
+          g.strokeStyle = '#35312e';
+          g.lineWidth = 3.0;
+          g.stroke();
+        } else {
+          // ふわふわの白い本体塗り＋下部のやさしい空色ボリューム陰影＋上部の純白ハイライト
+          g.save();
+          traceFluffyCloudPath(g);
+          g.fillStyle = c1;
+          g.fill();
+          g.clip();
+
+          // 下部のふわふわ立体陰影
+          g.fillStyle = c2;
+          g.beginPath();
+          g.ellipse(-18, 20, 34, 14, 0, 0, Math.PI * 2);
+          g.ellipse(22, 20, 32, 14, 0, 0, Math.PI * 2);
+          g.fill();
+
+          // 上部のぷっくり光沢ハイライト
+          g.fillStyle = 'rgba(255,255,255,0.9)';
+          g.beginPath();
+          g.arc(-18, -17, 13, 0, Math.PI * 2);
+          g.arc(15, -18, 15, 0, Math.PI * 2);
+          g.fill();
+          g.restore();
+
+          // 絵本らしい柔らかな輪郭線
+          traceFluffyCloudPath(g);
+          g.strokeStyle = isChaos ? '#35312e' : 'rgba(65, 82, 105, 0.72)';
+          g.lineWidth = 3.0;
+          g.stroke();
+        }
+        break;
+      }
+
+      case 'house':
+      case 'bakery': {
+        g.rotate(sway * 0.3);
+        g.fillStyle = c2;
+        g.fillRect(24, -68, 18, 32);
+        g.strokeRect(24, -68, 18, 32);
+        g.fillStyle = wall;
+        g.beginPath();
+        g.roundRect(-52, -14, 104, 74, 6);
+        g.fill();
+        g.stroke();
+        g.fillStyle = c1;
+        g.beginPath();
+        g.moveTo(-64, -12);
+        g.lineTo(0, -68);
+        g.lineTo(64, -12);
+        g.closePath();
+        g.fill();
+        g.stroke();
+        g.fillStyle = c1;
+        g.beginPath();
+        g.roundRect(-14, 20, 28, 40, [12, 12, 0, 0]);
+        g.fill();
+        g.stroke();
+        g.fillStyle = isLine ? '#fbf8ef' : '#fff59d';
+        g.fillRect(-40, 4, 20, 20);
+        g.strokeRect(-40, 4, 20, 20);
+        g.fillRect(20, 4, 20, 20);
+        g.strokeRect(20, 4, 20, 20);
+        if (item.type === 'bakery') {
+          for (let i = -2; i <= 2; i++) {
+            g.fillStyle = i % 2 === 0 ? c1 : c2;
+            g.fillRect(i * 20 - 10, -14, 20, 12);
+            g.strokeRect(i * 20 - 10, -14, 20, 12);
+          }
+        }
+        break;
+      }
+
+      case 'barn': {
+        g.fillStyle = c1;
+        g.beginPath();
+        g.moveTo(-56, 58);
+        g.lineTo(-56, -8);
+        g.lineTo(-36, -48);
+        g.lineTo(0, -64);
+        g.lineTo(36, -48);
+        g.lineTo(56, -8);
+        g.lineTo(56, 58);
+        g.closePath();
+        g.fill();
+        g.stroke();
+        g.fillStyle = c2;
+        g.fillRect(-26, 10, 52, 48);
+        g.strokeRect(-26, 10, 52, 48);
+        g.beginPath();
+        g.moveTo(-26, 10); g.lineTo(26, 58);
+        g.moveTo(26, 10); g.lineTo(-26, 58);
+        g.stroke();
+        break;
+      }
+
+      case 'windmill': {
+        g.fillStyle = c1;
+        g.beginPath();
+        g.moveTo(-36, 65);
+        g.lineTo(-22, -32);
+        g.lineTo(22, -32);
+        g.lineTo(36, 65);
+        g.closePath();
+        g.fill();
+        g.stroke();
+        g.fillStyle = c2;
+        g.beginPath();
+        g.moveTo(-28, -32); g.lineTo(0, -58); g.lineTo(28, -32); g.closePath();
+        g.fill(); g.stroke();
+        g.save();
+        g.translate(0, -24);
+        g.rotate(frozen ? 0.35 : t * (isChaos ? 2.4 : 1.1));
+        for (let i = 0; i < 4; i++) {
+          g.rotate(Math.PI * 0.5);
+          g.fillStyle = c2;
+          g.fillRect(-7, -64, 14, 52);
+          g.strokeRect(-7, -64, 14, 52);
+        }
+        g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.fillStyle = wall; g.fill(); g.stroke();
+        g.restore();
+        break;
+      }
+
+      case 'clockTower': {
+        g.fillStyle = c1;
+        g.fillRect(-36, -42, 72, 115);
+        g.strokeRect(-36, -42, 72, 115);
+        g.fillStyle = c2;
+        g.beginPath();
+        g.moveTo(-44, -42); g.lineTo(0, -96); g.lineTo(44, -42); g.closePath();
+        g.fill(); g.stroke();
+        g.fillStyle = wall;
+        g.beginPath(); g.arc(0, -10, 22, 0, Math.PI * 2); g.fill(); g.stroke();
+        const ang = frozen ? 0 : t * 1.4;
+        g.beginPath();
+        g.moveTo(0, -10); g.lineTo(Math.cos(ang) * 15, -10 + Math.sin(ang) * 15);
+        g.moveTo(0, -10); g.lineTo(0, -22);
+        g.stroke();
+        break;
+      }
+
+      case 'lighthouse': {
+        for (let i = 0; i < 4; i++) {
+          const yTop = -55 + i * 28;
+          g.fillStyle = i % 2 === 0 ? c1 : c2;
+          g.beginPath();
+          g.moveTo(-22 - i * 3, yTop);
+          g.lineTo(22 + i * 3, yTop);
+          g.lineTo(25 + i * 3, yTop + 28);
+          g.lineTo(-25 - i * 3, yTop + 28);
+          g.closePath();
+          g.fill();
+          g.stroke();
+        }
+        g.fillStyle = isLine ? '#fbf8ef' : '#fff59d';
+        g.fillRect(-18, -76, 36, 21);
+        g.strokeRect(-18, -76, 36, 21);
+        g.fillStyle = c1;
+        g.beginPath(); g.moveTo(-24, -76); g.lineTo(0, -96); g.lineTo(24, -76); g.closePath();
+        g.fill(); g.stroke();
+        break;
+      }
+
+      case 'beachHut': {
+        g.fillStyle = c1;
+        g.fillRect(-44, -14, 88, 66);
+        g.strokeRect(-44, -14, 88, 66);
+        g.fillStyle = c2;
+        g.beginPath(); g.moveTo(-54, -14); g.lineTo(0, -54); g.lineTo(54, -14); g.closePath();
+        g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(48, 12, 12, 36, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        break;
+      }
+
+      case 'sailboat': {
+        g.rotate(frozen ? 0 : Math.sin(t * 2.2 + item.baseX) * 0.08);
+        g.fillStyle = c2;
+        g.beginPath();
+        g.moveTo(-50, 18); g.lineTo(50, 18); g.lineTo(34, 44); g.lineTo(-34, 44); g.closePath();
+        g.fill(); g.stroke();
+        g.beginPath(); g.moveTo(0, 18); g.lineTo(0, -58); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.moveTo(3, -54); g.lineTo(44, 10); g.lineTo(3, 10); g.closePath();
+        g.fill(); g.stroke();
+        g.fillStyle = wall;
+        g.beginPath(); g.moveTo(-3, -44); g.lineTo(-34, 10); g.lineTo(-3, 10); g.closePath();
+        g.fill(); g.stroke();
+        break;
+      }
+
+      case 'train': {
+        g.fillStyle = c1;
+        g.beginPath(); g.roundRect(-58, -18, 72, 42, 8); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.roundRect(-12, -40, 34, 26, 5); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.fillRect(36, -38, 14, 22); g.strokeRect(36, -38, 14, 22);
+        [-38, -8, 22].forEach(wx => {
+          g.fillStyle = c2;
+          g.beginPath(); g.arc(wx, 28, 12, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        break;
+      }
+
+      case 'mushroomHouse': {
+        g.fillStyle = wall;
+        g.beginPath(); g.roundRect(-34, -4, 68, 62, 14); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath();
+        g.arc(0, -2, 60, Math.PI, 0, false);
+        g.closePath();
+        g.fill(); g.stroke();
+        [-26, 4, 28].forEach((dx, idx) => {
+          g.fillStyle = c2;
+          g.beginPath(); g.arc(dx, -24 - (idx % 2) * 12, 10, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        g.fillStyle = c2;
+        g.beginPath(); g.roundRect(-13, 22, 26, 36, [12, 12, 0, 0]); g.fill(); g.stroke();
+        break;
+      }
+
+      case 'bridge': {
+        g.fillStyle = c1;
+        g.beginPath();
+        g.arc(0, 38, 68, Math.PI * 1.12, Math.PI * 1.88, false);
+        g.arc(0, 56, 68, Math.PI * 1.88, Math.PI * 1.12, true);
+        g.closePath();
+        g.fill(); g.stroke();
+        for (let x = -45; x <= 45; x += 22) {
+          g.beginPath(); g.moveTo(x, -18); g.lineTo(x, -38); g.stroke();
+        }
+        g.beginPath(); g.moveTo(-48, -34); g.quadraticCurveTo(0, -52, 48, -34); g.stroke();
+        break;
+      }
+
+      case 'appleTree':
+      case 'oakTree':
+      case 'giantTree': {
+        const big = item.type === 'giantTree' ? 1.28 : 1.0;
+        g.scale(big, big);
+        g.rotate(sway);
+        g.fillStyle = wood;
+        g.beginPath();
+        g.moveTo(-16, 64); g.lineTo(-11, -6); g.lineTo(11, -6); g.lineTo(16, 64); g.closePath();
+        g.fill(); g.stroke();
+
+        // 木の葉冠も一塊で塗り＋外周ストロークにして絵本感を高める
+        g.fillStyle = c1;
+        const crowns = [[-28, -14, 30], [28, -14, 30], [-20, -42, 32], [20, -42, 32], [0, -28, 38], [0, -56, 30]];
+        crowns.forEach(([cx, cy, cr]) => {
+          g.beginPath(); g.arc(cx, cy, cr, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        g.beginPath();
+        crowns.forEach(([cx, cy, cr]) => {
+          g.moveTo(cx + cr - 2, cy);
+          g.arc(cx, cy, cr - 1.8, 0, Math.PI * 2);
+        });
+        g.fill();
+
+        if (item.type === 'appleTree') {
+          [[-24, -22], [18, -18], [0, -48], [-8, -12], [22, -44]].forEach(([ax, ay]) => {
+            g.fillStyle = c2;
+            g.beginPath(); g.arc(ax, ay, 8.5, 0, Math.PI * 2); g.fill(); g.stroke();
+          });
+        }
+        break;
+      }
+
+      case 'pineTree': {
+        g.rotate(sway);
+        g.fillStyle = wood;
+        g.fillRect(-11, 30, 22, 34); g.strokeRect(-11, 30, 22, 34);
+        for (let i = 0; i < 3; i++) {
+          const top = -72 + i * 26;
+          const w = 48 - i * 4;
+          g.fillStyle = c1;
+          g.beginPath();
+          g.moveTo(0, top);
+          g.lineTo(-w, top + 46);
+          g.lineTo(w, top + 46);
+          g.closePath();
+          g.fill(); g.stroke();
+        }
+        break;
+      }
+
+      case 'palmTree': {
+        g.rotate(sway * 1.2);
+        g.fillStyle = c2;
+        g.beginPath();
+        g.moveTo(-12, 64);
+        g.quadraticCurveTo(-24, 6, -6, -42);
+        g.lineTo(8, -42);
+        g.quadraticCurveTo(-8, 6, 10, 64);
+        g.closePath();
+        g.fill(); g.stroke();
+        for (let i = 0; i < 5; i++) {
+          const a = -Math.PI * 0.9 + i * 0.45;
+          g.save();
+          g.translate(0, -42);
+          g.rotate(a);
+          g.fillStyle = c1;
+          g.beginPath();
+          g.ellipse(28, 0, 30, 10, 0, 0, Math.PI * 2);
+          g.fill(); g.stroke();
+          g.restore();
+        }
+        break;
+      }
+
+      // ==================== 動物 11種 ====================
+      case 'rabbit': {
+        g.scale(item.facing, 1);
+        const hop = frozen ? 0 : Math.abs(Math.sin(t * 4.5 + item.walkPhase)) * -12;
+        g.translate(0, hop);
+        g.fillStyle = wall;
+        g.beginPath(); g.arc(-24, 14, 9, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(-4, 12, 22, 18, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        const earTilt = frozen ? 0 : Math.sin(t * 5 + item.walkPhase) * 0.14;
+        [-6, 6].forEach((ex, i) => {
+          g.save();
+          g.translate(10 + ex * 0.4, -14);
+          g.rotate(earTilt + (i === 0 ? -0.14 : 0.1));
+          g.fillStyle = c1;
+          g.beginPath(); g.ellipse(0, -18, 6.5, 19, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = c2;
+          g.beginPath(); g.ellipse(0, -18, 3, 12, 0, 0, Math.PI * 2); g.fill();
+          g.restore();
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(12, -6, 16, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 16, -8, 6, frozen, t);
+        if (frozen) drawShockMarks(g, 38);
+        break;
+      }
+
+      case 'dog': {
+        g.scale(item.facing, 1);
+        const wag = frozen ? 0 : Math.sin(t * 10) * 0.4;
+        g.save();
+        g.translate(-24, 2); g.rotate(-0.5 + wag);
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(-8, 0, 11, 5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.restore();
+        [-16, -6, 10, 20].forEach((lx, i) => {
+          const step = frozen ? 0 : Math.sin(t * 7 + i * 1.6) * 4;
+          g.fillStyle = c1;
+          g.fillRect(lx - 4, 18, 8, 15 + step); g.strokeRect(lx - 4, 18, 8, 15 + step);
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 10, 26, 16, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.arc(20, -6, 16, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(12, -3, 6, 13, 0.25, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 24, -8, 6, frozen, t);
+        if (frozen) drawShockMarks(g, 36);
+        break;
+      }
+
+      case 'cat': {
+        g.scale(item.facing, 1);
+        g.beginPath();
+        g.moveTo(-22, 8);
+        if (frozen) g.lineTo(-34, -26);
+        else g.quadraticCurveTo(-40, -10 + Math.sin(t * 4) * 10, -28, -24);
+        g.lineWidth = 6;
+        g.stroke();
+        g.lineWidth = 3.2;
+        [-14, 12].forEach(lx => {
+          g.fillStyle = c1;
+          g.fillRect(lx - 4, 18, 8, 14); g.strokeRect(lx - 4, 18, 8, 14);
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(-2, 10, 22, 14, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath();
+        g.moveTo(6, -16); g.lineTo(10, -30); g.lineTo(18, -18);
+        g.moveTo(18, -18); g.lineTo(26, -30); g.lineTo(29, -15);
+        g.fillStyle = c1; g.fill(); g.stroke();
+        g.beginPath(); g.arc(17, -6, 15, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 20, -7, 6, frozen, t);
+        if (frozen) drawShockMarks(g, 35);
+        break;
+      }
+
+      case 'bird': {
+        g.scale(item.facing, 1);
+        const bob = frozen ? 0 : Math.sin(t * 6 + item.walkPhase) * 7;
+        g.translate(0, bob);
+        g.fillStyle = c2;
+        g.beginPath(); g.moveTo(18, -4); g.lineTo(31, 0); g.lineTo(18, 5); g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 0, 21, 17, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        const flap = frozen ? -0.4 : Math.sin(t * 14 + item.walkPhase) * 0.65;
+        g.save();
+        g.translate(-3, -2); g.rotate(flap);
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(-5, 6, 12, 7, -0.3, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.restore();
+        drawFaceEyes(g, 9, -4, 5, frozen, t);
+        if (frozen) drawShockMarks(g, 28);
+        break;
+      }
+
+      case 'bear': {
+        g.scale(item.facing, 1);
+        g.fillStyle = c1;
+        [-14, 14].forEach(ex => {
+          g.beginPath(); g.arc(ex, -32, 9, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        g.beginPath(); g.ellipse(0, 14, 28, 26, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(0, 17, 16, 15, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(0, -16, 21, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 0, -18, 8, frozen, t);
+        if (frozen) drawShockMarks(g, 42);
+        break;
+      }
+
+      case 'deer': {
+        g.scale(item.facing, 1);
+        g.beginPath();
+        g.moveTo(14, -26); g.lineTo(10, -44); g.moveTo(12, -36); g.lineTo(4, -40);
+        g.moveTo(22, -26); g.lineTo(28, -44); g.moveTo(25, -36); g.lineTo(33, -40);
+        g.stroke();
+        [-16, -6, 10, 18].forEach((lx, i) => {
+          const st = frozen ? 0 : Math.sin(t * 5 + i) * 4;
+          g.beginPath(); g.moveTo(lx, 14); g.lineTo(lx, 36 + st); g.stroke();
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(-2, 8, 26, 15, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.arc(19, -14, 14, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 22, -16, 5, frozen, t);
+        if (frozen) drawShockMarks(g, 42);
+        break;
+      }
+
+      case 'squirrel': {
+        g.scale(item.facing, 1);
+        g.fillStyle = c2;
+        g.beginPath(); g.arc(-20, -2, 18, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 10, 15, 16, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.arc(8, -10, 13, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 11, -11, 5, frozen, t);
+        if (frozen) drawShockMarks(g, 30);
+        break;
+      }
+
+      case 'owl': {
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 4, 21, 24, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(0, 10, 13, 14, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        [-8, 8].forEach(ex => {
+          g.fillStyle = '#ffffff';
+          g.beginPath(); g.arc(ex, -8, frozen ? 9 : 7, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#2d2926';
+          g.beginPath(); g.arc(ex, -8, 3, 0, Math.PI * 2); g.fill();
+        });
+        g.fillStyle = c2;
+        g.beginPath(); g.moveTo(-4, -2); g.lineTo(4, -2); g.lineTo(0, 5); g.closePath(); g.fill(); g.stroke();
+        if (frozen) drawShockMarks(g, 32);
+        break;
+      }
+
+      case 'whale': {
+        g.scale(item.facing, 1);
+        const bob = frozen ? 0 : Math.sin(t * 2.2) * 6;
+        g.translate(0, bob);
+        const spoutH = frozen ? 18 : 22 + Math.sin(t * 5) * 8;
+        g.beginPath();
+        g.moveTo(-4, -26); g.quadraticCurveTo(-18, -26 - spoutH, -28, -16 - spoutH * 0.5);
+        g.moveTo(2, -26); g.quadraticCurveTo(16, -26 - spoutH, 26, -16 - spoutH * 0.5);
+        if (frozen) g.setLineDash([4, 4]);
+        g.stroke();
+        g.setLineDash([]);
+
+        g.fillStyle = c1;
+        g.beginPath();
+        g.ellipse(0, 2, 46, 28, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        g.beginPath();
+        g.moveTo(-44, 0); g.lineTo(-64, -16); g.lineTo(-56, 2); g.lineTo(-64, 18); g.closePath();
+        g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.ellipse(10, 14, 28, 11, 0, 0, Math.PI); g.fill(); g.stroke();
+        drawFaceEyes(g, 24, -4, 7, frozen, t);
+        if (frozen) drawShockMarks(g, 48);
+        break;
+      }
+
+      case 'turtle': {
+        g.scale(item.facing, 1);
+        g.fillStyle = c2;
+        g.beginPath(); g.arc(28, 4, 11, 0, Math.PI * 2); g.fill(); g.stroke();
+        [-16, 14].forEach(fx => {
+          g.beginPath(); g.ellipse(fx, 18, 10, 6, 0.3, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(0, 8, 24, Math.PI, 0, false); g.closePath(); g.fill(); g.stroke();
+        drawFaceEyes(g, 30, 2, 4, frozen, t);
+        if (frozen) drawShockMarks(g, 32);
+        break;
+      }
+
+      case 'crab': {
+        const pinch = frozen ? -0.4 : Math.sin(t * 7) * 0.25;
+        [-1, 1].forEach(dir => {
+          for (let l = 0; l < 3; l++) {
+            g.beginPath();
+            g.moveTo(dir * 16, 4 + l * 5);
+            g.lineTo(dir * 30, 10 + l * 7);
+            g.stroke();
+          }
+          g.save();
+          g.translate(dir * 18, -10);
+          g.rotate(dir * (0.4 + pinch));
+          g.fillStyle = c1;
+          g.beginPath(); g.arc(0, -14, 9, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.restore();
+        });
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 4, 22, 15, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        drawFaceEyes(g, 0, -6, 7, frozen, t);
+        if (frozen) drawShockMarks(g, 32);
+        break;
+      }
+
+      // ==================== 飾り ====================
+      case 'flower': {
+        g.rotate(sway * 1.4);
+        g.beginPath(); g.moveTo(0, 6); g.lineTo(0, 28); g.stroke();
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          g.fillStyle = c1;
+          g.beginPath(); g.arc(Math.cos(a) * 12, Math.sin(a) * 12, 9, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+        g.fillStyle = c2;
+        g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.fill(); g.stroke();
+        break;
+      }
+
+      case 'bush':
+      case 'berryBush': {
+        g.fillStyle = c1;
+        const lobes = [[-18, 6, 18], [18, 6, 18], [0, -6, 22]];
+        lobes.forEach(([bx, by, br]) => {
+          g.beginPath(); g.arc(bx, by, br, 0, Math.PI * 2); g.fill(); g.stroke();
+        });
+        g.beginPath();
+        lobes.forEach(([bx, by, br]) => {
+          g.moveTo(bx + br - 2, by);
+          g.arc(bx, by, br - 1.8, 0, Math.PI * 2);
+        });
+        g.fill();
+        if (item.type === 'berryBush') {
+          [[-14, 4], [4, -8], [16, 6], [-4, 10]].forEach(([rx, ry]) => {
+            g.fillStyle = c2;
+            g.beginPath(); g.arc(rx, ry, 5.5, 0, Math.PI * 2); g.fill(); g.stroke();
+          });
+        }
+        break;
+      }
+
+      case 'fence': {
+        g.fillStyle = c1;
+        g.fillRect(-36, -6, 72, 9); g.strokeRect(-36, -6, 72, 9);
+        g.fillRect(-36, 12, 72, 9); g.strokeRect(-36, 12, 72, 9);
+        [-26, 0, 26].forEach(px => {
+          g.fillStyle = c2;
+          g.beginPath();
+          g.moveTo(px - 7, 26); g.lineTo(px - 7, -16); g.lineTo(px, -26); g.lineTo(px + 7, -16); g.lineTo(px + 7, 26);
+          g.closePath(); g.fill(); g.stroke();
+        });
+        break;
+      }
+
+      case 'mailbox': {
+        g.fillStyle = wood;
+        g.fillRect(-5, 0, 10, 32); g.strokeRect(-5, 0, 10, 32);
+        g.fillStyle = c1;
+        g.beginPath(); g.roundRect(-22, -22, 44, 26, [13, 13, 3, 3]); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.fillRect(6, -16, 6, 14); g.strokeRect(6, -16, 6, 14);
+        break;
+      }
+
+      case 'balloon': {
+        g.translate(0, frozen ? 0 : Math.sin(t * 2.6 + item.baseX) * 6);
+        g.beginPath(); g.moveTo(0, 18); g.quadraticCurveTo(6, 34, -2, 46); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, -4, 19, 23, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        break;
+      }
+
+      case 'miniMushroom': {
+        g.fillStyle = wall;
+        g.beginPath(); g.roundRect(-9, 0, 18, 22, 5); g.fill(); g.stroke();
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(0, 2, 22, Math.PI, 0, false); g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.arc(-8, -8, 4.5, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(8, -10, 4, 0, Math.PI * 2); g.fill();
+        break;
+      }
+
+      case 'lotus': {
+        g.fillStyle = c1;
+        g.beginPath(); g.ellipse(0, 8, 26, 12, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        for (let i = -1; i <= 1; i++) {
+          g.beginPath(); g.ellipse(i * 7, -2, 7, 13, i * 0.35, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+        break;
+      }
+
+      case 'umbrella': {
+        g.beginPath(); g.moveTo(0, -28); g.lineTo(-6, 46); g.stroke();
+        for (let i = -2; i <= 1; i++) {
+          g.fillStyle = i % 2 === 0 ? c1 : c2;
+          g.beginPath();
+          g.moveTo(0, -40);
+          g.lineTo(i * 22, -6);
+          g.lineTo((i + 1) * 22, -6);
+          g.closePath();
+          g.fill(); g.stroke();
+        }
+        break;
+      }
+
+      case 'beachBall': {
+        g.rotate(frozen ? 0 : Math.sin(t * 2) * 0.4);
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(0, 0, 21, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = c2;
+        g.beginPath(); g.arc(0, 0, 21, -0.5, 0.6); g.lineTo(0, 0); g.closePath(); g.fill(); g.stroke();
+        g.beginPath(); g.arc(0, 0, 21, 2.1, 3.2); g.lineTo(0, 0); g.closePath(); g.fill(); g.stroke();
+        break;
+      }
+
+      case 'shell': {
+        g.fillStyle = c1;
+        g.beginPath();
+        g.arc(0, 6, 20, Math.PI, 0, false);
+        g.lineTo(8, 16); g.lineTo(-8, 16); g.closePath();
+        g.fill(); g.stroke();
+        g.beginPath();
+        g.moveTo(0, 15); g.lineTo(-8, -6);
+        g.moveTo(0, 15); g.lineTo(0, -10);
+        g.moveTo(0, 15); g.lineTo(8, -6);
+        g.stroke();
+        break;
+      }
+
+      case 'starfish':
+      case 'star': {
+        const rot = item.type === 'star' && !frozen ? Math.sin(t * 2.5 + item.baseX) * 0.18 : 0;
+        g.rotate(rot);
+        g.fillStyle = c1;
+        g.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const rad = i % 2 === 0 ? 23 : 10;
+          const a = (i / 10) * Math.PI * 2 - Math.PI * 0.5;
+          if (i === 0) g.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+          else g.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        }
+        g.closePath();
+        g.fill(); g.stroke();
+        break;
+      }
+
+      case 'garland': {
+        g.beginPath(); g.moveTo(-46, -12); g.quadraticCurveTo(0, 12, 46, -12); g.stroke();
+        for (let i = -2; i <= 2; i++) {
+          g.fillStyle = i % 2 === 0 ? c1 : c2;
+          const fx = i * 18;
+          const fy = -4 + (4 - i * i) * 2;
+          g.beginPath();
+          g.moveTo(fx - 7, fy); g.lineTo(fx + 7, fy); g.lineTo(fx, fy + 16); g.closePath();
+          g.fill(); g.stroke();
+        }
+        break;
+      }
+
+      case 'lamp': {
+        g.fillStyle = c2;
+        g.fillRect(-4, -18, 8, 54); g.strokeRect(-4, -18, 8, 54);
+        g.fillStyle = c1;
+        g.beginPath(); g.arc(0, -26, 15, 0, Math.PI * 2); g.fill(); g.stroke();
+        break;
+      }
+    }
+
+    // カオス逆転時の豪華模様（バケツ蓄積が多いほどリッチ）
+    if (isChaos && state.bucketLayers.length >= 4) {
+      const richness = Math.min(3, Math.floor(state.bucketLayers.length / 4));
+      g.save();
+      g.globalAlpha = 0.45;
+      if (item.chaosPattern === 0 && richness >= 1) {
+        for (let i = -1; i <= 1; i++) {
+          g.fillStyle = c2;
+          g.beginPath();
+          g.arc(i * 15, (i % 2) * 8, 5.5, 0, Math.PI * 2);
+          g.fill();
+        }
+      } else if (item.chaosPattern === 1 && richness >= 2) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(0, 0, item.r * 0.42, 0, Math.PI * 1.3);
+        g.stroke();
+      } else if (richness >= 2) {
+        g.fillStyle = '#fff59d';
+        g.beginPath();
+        g.arc(-10, -10, 5, 0, Math.PI * 2);
+        g.arc(12, 6, 4, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    g.restore();
+  }
+
+  function drawWorldItemOn(g, item, mode, t) {
+    if (mode === 'chaos' || mode === 'pureColor' || mode === 'pureLine') {
+      const subMode = mode === 'pureColor' ? 'color' : mode === 'pureLine' ? 'line' : 'chaos';
+      g.save();
+      g.translate(item.x, item.y);
+      renderItemGraphic(g, item, subMode, t);
+      g.restore();
+      return;
+    }
+
+    // 下地：真っ白な線画
+    g.save();
+    g.translate(item.x, item.y);
+    renderItemGraphic(g, item, 'line', t);
+    g.restore();
+
+    if (item.colorRatio <= 0) return;
+
+    if (item.peels.length === 0 && item.colorRatio >= 0.999) {
+      g.save();
+      g.translate(item.x, item.y);
+      renderItemGraphic(g, item, 'color', t);
+      g.restore();
+    } else {
+      const half = SCRATCH_SIZE * 0.5;
+      scratchCtx.clearRect(0, 0, SCRATCH_SIZE, SCRATCH_SIZE);
+      scratchCtx.save();
+      scratchCtx.translate(half, half);
+      renderItemGraphic(scratchCtx, item, 'color', t);
+
+      scratchCtx.globalCompositeOperation = 'destination-out';
+      for (let i = 0; i < item.peels.length; i++) {
+        const p = item.peels[i];
+        const breathe = Math.sin(t * 3.1 + p.phase) * 3.2;
+        const rad = Math.max(8, p.r + breathe);
+        scratchCtx.beginPath();
+        scratchCtx.arc(p.ox, p.oy, rad, 0, Math.PI * 2);
+        scratchCtx.arc(p.ox + rad * 0.45, p.oy - rad * 0.25, rad * 0.62, 0, Math.PI * 2);
+        scratchCtx.fill();
+      }
+
+      scratchCtx.globalCompositeOperation = 'source-atop';
+      scratchCtx.strokeStyle = 'rgba(255, 252, 242, 0.94)';
+      scratchCtx.lineWidth = 5;
+      for (let i = 0; i < item.peels.length; i++) {
+        const p = item.peels[i];
+        const breathe = Math.sin(t * 3.1 + p.phase) * 3.2;
+        const rad = Math.max(8, p.r + breathe);
+        scratchCtx.beginPath();
+        scratchCtx.arc(p.ox, p.oy, rad + 2.5, 0, Math.PI * 2);
+        scratchCtx.stroke();
+      }
+      scratchCtx.restore();
+
+      g.drawImage(scratchCanvas, item.x - half, item.y - half);
+    }
+
+    if (item.chainFlash > 0) {
+      g.save();
+      g.strokeStyle = item.type === 'cloud' ? '#64b5f6' : item.color;
+      g.globalAlpha = item.chainFlash;
+      g.lineWidth = 5;
+      g.setLineDash([8, 6]);
+      g.beginPath();
+      g.arc(item.x, item.y, item.r * 0.78 + (1 - item.chainFlash) * 18, 0, Math.PI * 2);
+      g.stroke();
+      g.restore();
+    }
+  }
+
+  // 真っ白になった実際の場面をそのまま縮小キャプチャしてコレクション用線画カードを作る
+  function captureLineArtSnapshot(stageIdx, items) {
+    const snap = snapshotCanvases[stageIdx];
+    const sg = snap.getContext('2d');
+    sg.save();
+    sg.clearRect(0, 0, snap.width, snap.height);
+    sg.fillStyle = '#fbf8ef';
+    sg.fillRect(0, 0, snap.width, snap.height);
+    sg.scale(snap.width / VW, snap.height / VH);
+    drawBackground(sg, stageIdx, 'line', state.time);
+    const sorted = [...items].sort((a, b) => a.z - b.z);
+    for (const it of sorted) {
+      sg.save();
+      sg.translate(it.x, it.y);
+      renderItemGraphic(sg, it, 'line', state.time);
+      sg.restore();
+    }
+    sg.restore();
+  }
+
+  // =========================================================================
+  // 8. 色を奪う処理・高速テンポ化・次場面の予告・気持ちいい一気吸引フィニッシュ
+  // =========================================================================
+  function spawnPeelScrap(x, y, color, hue, amount = 1, isRainbow = false) {
+    for (let i = 0; i < amount; i++) {
+      state.scraps.push({
+        sx: x + (Math.random() - 0.5) * 28,
+        sy: y + (Math.random() - 0.5) * 28,
+        cx: (x + BUCKET_POS.x) * 0.5 + (Math.random() - 0.5) * 160,
+        cy: Math.min(y, BUCKET_POS.y) - 120 - Math.random() * 120,
+        t: 0,
+        speed: 1.7 + Math.random() * 0.7,
+        rot: Math.random() * Math.PI * 2,
+        rotSpd: (Math.random() - 0.5) * 10,
+        size: 11 + Math.random() * 9,
+        color,
+        hue,
+        isRainbow
+      });
+    }
+  }
+
+  function addColorToBucket(color, hue, isRainbow = false) {
+    state.totalColorStolen += 1;
+    state.bucketSquash = 0.28;
+    SFX.playBucketPop(Math.min(1, state.totalColorStolen / 200));
+
+    // 白い雲の色もバケツ内でクリームホワイトの層として綺麗に見えるようにする
+    const layerColor = (color === '#ffffff' || color === '#fff8f2') ? '#e8f4fd' : color;
+    const top = state.bucketLayers[state.bucketLayers.length - 1];
+    if (top && !isRainbow && !top.rainbow && hueDiff(top.hue, hue) < 22 && top.amount < 16) {
+      top.amount += 1;
+    } else if (state.bucketLayers.length < 28) {
+      state.bucketLayers.push({ color: layerColor, hue, amount: 2.3, rainbow: isRainbow });
+    } else {
+      let best = state.bucketLayers[0];
+      let minD = 999;
+      for (const l of state.bucketLayers) {
+        const d = hueDiff(l.hue, hue);
+        if (d < minD) { minD = d; best = l; }
+      }
+      best.amount += 1;
+      if (isRainbow) best.rainbow = true;
+    }
+  }
+
+  function finishStrippingItem(item, chainDepth = 0) {
+    if (item.stripped) return;
+    item.colorRatio = 0;
+    item.stripped = true;
+    item.popScale = 1.28;
+
+    const scrapCol = item.type === 'cloud' ? item.subColor : item.color;
+    spawnPeelScrap(item.x, item.y, scrapCol, item.hue, 5, chainDepth > 0);
+    state.seepRings.push({ x: item.x, y: item.y, r: 16, maxR: item.r * 1.15, color: scrapCol, alpha: 0.72 });
+
+    const soundKind = (item.type === 'sun' || item.type === 'moon') ? 'sun' :
+                      (item.category === 'animal') ? 'animal' : 'normal';
+    SFX.playObjectStripped(soundKind);
+
+    // 【強化した連鎖システム】近くの似た色の物もどんどん剥がれかける（短い遊びでも4場面へ気持ちよく届く）
+    if (chainDepth < 3) {
+      let chained = 0;
+      for (const other of state.items) {
+        if (other === item || other.stripped || other.colorRatio <= 0) continue;
+        const dist = Math.hypot(other.x - item.x, other.y - item.y);
+        const sameCloud = item.type === 'cloud' && other.type === 'cloud';
+        if (dist < 420 && (sameCloud || hueDiff(item.hue, other.hue) < 65)) {
+          chained++;
+          state.totalChainCount++;
+          other.chainFlash = 1.0;
+          state.chainArcs.push({
+            x1: item.x, y1: item.y,
+            x2: other.x, y2: other.y,
+            color: scrapCol,
+            life: 1.0
+          });
+
+          const ang = Math.random() * Math.PI * 2;
+          other.peels.push({
+            ox: Math.cos(ang) * other.r * 0.25,
+            oy: Math.sin(ang) * other.r * 0.25,
+            r: other.r * 0.52,
+            phase: Math.random() * 6
+          });
+          other.colorRatio = Math.max(0, other.colorRatio - 0.5);
+          const otherCol = other.type === 'cloud' ? other.subColor : other.color;
+          spawnPeelScrap(other.x, other.y, otherCol, other.hue, 3, true);
+          SFX.playChain(chainDepth + chained);
+
+          if (other.colorRatio <= 0.3) {
+            finishStrippingItem(other, chainDepth + 1);
+          }
+          if (chained >= 4) break;
+        }
+      }
+    }
+  }
+
+  function updateStolenProgress() {
+    let itemRemain = 0;
+    for (const it of state.items) itemRemain += it.colorRatio;
+    const itemAvg = state.items.length ? itemRemain / state.items.length : 0;
+    const remain = itemAvg * 0.62 + bgColorRatio * 0.38;
+    state.stolenFraction = Math.max(0, Math.min(1, 1 - remain));
+
+    // 半分ほど（44%以上）色を奪ったら、画面右端がペロッとめくれて「次の時間帯の場面」の予告が顔を出す！
+    if (!state.previewShown && state.stolenFraction >= 0.44) {
+      state.previewShown = true;
+      state.previewBounce = 1.0;
+      if (state.stageIdx < 3 && state.nextItems.length === 0) {
+        state.nextItems = buildStageItems(state.stageIdx + 1);
+      }
+      SFX.playPreviewChime();
+    }
+
+    // 78%以上色を奪ったら、残りの色もバケツが「ズゾゾーッ！」と気持ちよく一気吸引して真っ白にする！
+    // （5歳児が短い遊びでも4場面すべて＋最後のカオス大逆転までストレスなく到達できるテンポ設計）
+    if (state.phase === 'play' && state.stolenFraction >= 0.78) {
+      startVacuumFinish();
+    }
+  }
+
+  function startVacuumFinish() {
+    state.phase = 'vacuumFinish';
+    state.phaseTimer = 0;
+    // 残っているオブジェクトの色を一気にバケツへ飛ばして真っ白にする
+    for (const it of state.items) {
+      if (!it.stripped) {
+        it.colorRatio = 0;
+        it.stripped = true;
+        it.popScale = 1.24;
+        const col = it.type === 'cloud' ? it.subColor : it.color;
+        spawnPeelScrap(it.x, it.y, col, it.hue, 3, true);
+      }
+    }
+    // 残っている背景の色からも色かけらをバケツへ飛ばす
+    for (let gy = 0; gy < GRID_ROWS; gy += 4) {
+      for (let gx = 0; gx < GRID_COLS; gx += 5) {
+        if (bgGrid[gy * GRID_COLS + gx] > 0) {
+          const wx = BG_X + (gx + 0.5) * (BG_W / GRID_COLS);
+          const wy = BG_Y + (gy + 0.5) * (BG_H / GRID_ROWS);
+          const smp = sampleBgRepresentativeColor(wx, wy);
+          spawnPeelScrap(wx, wy, smp.color, smp.hue, 1, false);
+        }
+      }
+    }
+    bgGrid.fill(0);
+    bgColorRatio = 0;
+    bgMaskCtx.clearRect(0, 0, MASK_W, MASK_H);
+    state.stolenFraction = 1.0;
+    SFX.playStageClear();
+  }
+
+  function eraseAtPoint(wx, wy) {
+    if (state.phase !== 'play') return;
+    state.idleTime = 0;
+
+    // 1) 背景を気持ちよく広めに剥がす（ワールド半径 約115px）
+    const mx = ((wx - BG_X) / BG_W) * MASK_W;
+    const my = ((wy - BG_Y) / BG_H) * MASK_H;
+    const maskRadius = 45;
+
+    bgMaskCtx.save();
+    bgMaskCtx.globalCompositeOperation = 'destination-out';
+    bgMaskCtx.beginPath();
+    bgMaskCtx.arc(mx, my, maskRadius, 0, Math.PI * 2);
+    bgMaskCtx.arc(mx + 14, my - 10, maskRadius * 0.74, 0, Math.PI * 2);
+    bgMaskCtx.arc(mx - 13, my + 11, maskRadius * 0.7, 0, Math.PI * 2);
+    bgMaskCtx.fill();
+    bgMaskCtx.restore();
+
+    const gxCenter = Math.floor(((wx - BG_X) / BG_W) * GRID_COLS);
+    const gyCenter = Math.floor(((wy - BG_Y) / BG_H) * GRID_ROWS);
+    let bgPeeledNow = false;
+    for (let gy = Math.max(0, gyCenter - 3); gy <= Math.min(GRID_ROWS - 1, gyCenter + 3); gy++) {
+      for (let gx = Math.max(0, gxCenter - 3); gx <= Math.min(GRID_COLS - 1, gxCenter + 3); gx++) {
+        const cellX = BG_X + (gx + 0.5) * (BG_W / GRID_COLS);
+        const cellY = BG_Y + (gy + 0.5) * (BG_H / GRID_ROWS);
+        if (Math.hypot(cellX - wx, cellY - wy) < 115) {
+          const idx = gy * GRID_COLS + gx;
+          if (bgGrid[idx] > 0) {
+            bgGrid[idx] = 0;
+            bgPeeledNow = true;
+          }
+        }
+      }
+    }
+    if (bgPeeledNow) {
+      let sum = 0;
+      for (let i = 0; i < bgGrid.length; i++) sum += bgGrid[i];
+      bgColorRatio = sum / bgGrid.length;
+      const sample = sampleBgRepresentativeColor(wx, wy);
+      spawnPeelScrap(wx, wy, sample.color, sample.hue, 1, false);
+      SFX.playPeel(0);
+    }
+
+    // 2) オブジェクト（雲も含む）をサクサク剥がす
+    for (let i = state.items.length - 1; i >= 0; i--) {
+      const it = state.items[i];
+      if (it.stripped || it.colorRatio <= 0) continue;
+      const dist = Math.hypot(wx - it.x, wy - it.y);
+      if (dist < it.r + 44) {
+        it.lastTouchTime = state.time;
+        const ox = wx - it.x;
+        const oy = wy - it.y;
+        let merged = false;
+        for (const p of it.peels) {
+          if (Math.hypot(p.ox - ox, p.oy - oy) < 24) {
+            p.r = Math.min(it.r * 1.05, p.r + 14);
+            merged = true;
+            break;
+          }
+        }
+        if (!merged && it.peels.length < 18) {
+          it.peels.push({ ox, oy, r: 38, phase: Math.random() * 6 });
+        }
+        it.colorRatio = Math.max(0, it.colorRatio - 0.34);
+        it.popScale = 1.09;
+        const scrapCol = it.type === 'cloud' ? it.subColor : it.color;
+        spawnPeelScrap(wx, wy, scrapCol, it.hue, 2, false);
+        SFX.playPeel(2);
+
+        if (it.colorRatio <= 0.32) {
+          finishStrippingItem(it, 0);
+        }
+      }
+    }
+
+    updateStolenProgress();
+  }
+
+  function triggerStageClearCard() {
+    // 真っ白になった実際の場面をスナップショット撮影してから左上へ飛ばす
+    captureLineArtSnapshot(state.stageIdx, state.items);
+    state.phase = 'stageClear';
+    state.phaseTimer = 0;
+
+    const slotIdx = state.collectedStages.length;
+    state.flyingCard = {
+      stageIdx: state.stageIdx,
+      t: 0,
+      tx: 16 + slotIdx * (CARD_W + 8),
+      ty: 14
+    };
+  }
+
+  // =========================================================================
+  // 9. カオスモード操作
+  // =========================================================================
+  function interactChaosPoint(wx, wy) {
+    if (Math.hypot(wx - BUCKET_POS.x, wy - (BUCKET_POS.y - 45)) < 88) {
+      state.chaosSeed = (state.chaosSeed + 1) % 12;
+      state.bucketSquash = 0.45;
+      SFX.playExplosion();
+      for (const it of state.items) {
+        const sw = CHAOS_SWATCHES[Math.floor(Math.random() * CHAOS_SWATCHES.length)];
+        it.chaosMain = sw.main;
+        it.chaosSub = sw.sub;
+        it.chaosPattern = (it.chaosPattern + 1) % 3;
+        it.popScale = 1.25;
+      }
+      spawnConfettiBurst(BUCKET_POS.x, BUCKET_POS.y - 80, 36);
+      return;
+    }
+
+    let hit = false;
+    for (let i = state.items.length - 1; i >= 0; i--) {
+      const it = state.items[i];
+      if (Math.hypot(wx - it.x, wy - it.y) < it.r + 26) {
+        if (state.time - it.lastTouchTime > 0.18) {
+          it.lastTouchTime = state.time;
+          const sw = CHAOS_SWATCHES[Math.floor(Math.random() * CHAOS_SWATCHES.length)];
+          it.chaosMain = sw.main;
+          it.chaosSub = sw.sub;
+          it.chaosPattern = (it.chaosPattern + 1) % 3;
+          it.popScale = 1.32;
+          state.seepRings.push({ x: it.x, y: it.y, r: 12, maxR: it.r * 1.3, color: sw.main, alpha: 0.85 });
+          SFX.playChaosBoing();
+          hit = true;
+        }
+      }
+    }
+    if (!hit && Math.random() < 0.25) {
+      const sw = CHAOS_SWATCHES[Math.floor(Math.random() * CHAOS_SWATCHES.length)];
+      state.seepRings.push({ x: wx, y: wy, r: 8, maxR: 65, color: sw.main, alpha: 0.65 });
+    }
+  }
+
+  function spawnConfettiBurst(x, y, count) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 120 + Math.random() * 420;
+      const sw = CHAOS_SWATCHES[i % CHAOS_SWATCHES.length];
+      state.ambientParticles.push({
+        kind: 'confetti',
+        x, y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 180,
+        size: 8 + Math.random() * 8,
+        rot: Math.random() * 6,
+        color: sw.main,
+        life: 2.2 + Math.random()
+      });
+    }
+  }
+
+  // =========================================================================
+  // 10. UI描画
+  //   ・左上：空の破線枠を廃止し、実際に真っ白になった場面の色なし縮小線画が1枚ずつ溜まる
+  //   ・右端：半分奪うと次の時間帯場面（または虹色バケツ爆発）がペロッとめくれて覗く予告
+  //   ・場面転換時：大きな絵本ページめくり＋時間帯エンブレムで切り替わりが一目瞭然
+  // =========================================================================
+  function drawCollectedLineArtStrip() {
+    // 欠陥2修正：意味不明な空の破線枠は一切出さず、実際に真っ白にした場面の「色なし線画カード」だけを小さく左上に溜める
+    for (let idx = 0; idx < state.collectedStages.length; idx++) {
+      const sIdx = state.collectedStages[idx];
+      const cx = 16 + idx * (CARD_W + 8);
+      const cy = 14;
+      const tilt = (idx % 2 === 0 ? -0.035 : 0.035);
+
+      ctx.save();
+      ctx.translate(cx + CARD_W * 0.5, cy + CARD_H * 0.5);
+      ctx.rotate(tilt);
+
+      // 画用紙カードの落ち影
+      ctx.fillStyle = 'rgba(40, 35, 30, 0.18)';
+      ctx.beginPath();
+      ctx.roundRect(-CARD_W * 0.5 + 2, -CARD_H * 0.5 + 3, CARD_W, CARD_H, 5);
+      ctx.fill();
+
+      // 常に「色なしの真っ白な線画スナップショット」を描画してコレクションとして見せる
+      ctx.beginPath();
+      ctx.roundRect(-CARD_W * 0.5, -CARD_H * 0.5, CARD_W, CARD_H, 5);
+      ctx.fillStyle = '#fbf8ef';
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+      ctx.drawImage(snapshotCanvases[sIdx], -CARD_W * 0.5, -CARD_H * 0.5, CARD_W, CARD_H);
+      ctx.restore();
+
+      // カードの線画枠（カオスモードで選択中の場面だけ赤鉛筆枠で強調）
+      const selected = state.phase === 'chaos' && state.stageIdx === sIdx;
+      ctx.strokeStyle = selected ? '#ff2442' : '#35312e';
+      ctx.lineWidth = selected ? 3.2 : 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-CARD_W * 0.5, -CARD_H * 0.5, CARD_W, CARD_H, 5);
+      ctx.stroke();
+
+      // 上部の小さなマスキングテープ留め
+      ctx.fillStyle = 'rgba(245, 236, 210, 0.92)';
+      ctx.strokeStyle = '#35312e';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(-10, -CARD_H * 0.5 - 3, 20, 7);
+      ctx.strokeRect(-10, -CARD_H * 0.5 - 3, 20, 7);
+
+      ctx.restore();
+    }
+
+    // クリア直後に画面全体から左上へ縮小しながら飛んで溜まる線画カード
+    if (state.flyingCard) {
+      const fc = state.flyingCard;
+      const ease = 1 - Math.pow(1 - Math.min(1, fc.t), 3);
+      const w = VW * (1 - ease) + CARD_W * ease;
+      const h = VH * (1 - ease) + CARD_H * ease;
+      const x = 0 * (1 - ease) + fc.tx * ease;
+      const y = 0 * (1 - ease) + fc.ty * ease;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 6);
+      ctx.save();
+      ctx.clip();
+      ctx.drawImage(snapshotCanvases[fc.stageIdx], x, y, w, h);
+      ctx.restore();
+      ctx.strokeStyle = '#35312e';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 時間帯（朝の太陽・昼の大樹と太陽・夕方の海に沈む夕日・夜の三日月と星）の視覚エンブレム（文字ゼロ）
+  function drawStageEmblemIcon(g, stageIdx, x, y, r) {
+    g.save();
+    g.translate(x, y);
+    const pal = getStageBgColors(stageIdx, 'color');
+
+    g.fillStyle = pal.skyTop;
+    g.strokeStyle = '#35312e';
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.fill();
+
+    g.save();
+    g.clip();
+    // 下半分の地面/海
+    g.fillStyle = stageIdx === 2 ? pal.subGround : pal.ground;
+    g.fillRect(-r, r * 0.22, r * 2, r);
+
+    if (stageIdx === 0) {
+      // 朝の村：昇る太陽と赤い屋根の家
+      g.fillStyle = '#ffb300';
+      g.beginPath(); g.arc(r * 0.35, -r * 0.3, r * 0.28, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = '#fff3e0';
+      g.fillRect(-r * 0.45, -r * 0.02, r * 0.5, r * 0.38); g.strokeRect(-r * 0.45, -r * 0.02, r * 0.5, r * 0.38);
+      g.fillStyle = '#ff4b4b';
+      g.beginPath(); g.moveTo(-r * 0.54, -r * 0.02); g.lineTo(-r * 0.2, -r * 0.36); g.lineTo(r * 0.14, -r * 0.02); g.closePath(); g.fill(); g.stroke();
+    } else if (stageIdx === 1) {
+      // 昼の森：真上の太陽と大きな森の木・きのこ
+      g.fillStyle = '#ffd600';
+      g.beginPath(); g.arc(r * 0.38, -r * 0.42, r * 0.22, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = '#8d6e63';
+      g.fillRect(-r * 0.28, -r * 0.05, r * 0.18, r * 0.45); g.strokeRect(-r * 0.28, -r * 0.05, r * 0.18, r * 0.45);
+      g.fillStyle = '#2e7d32';
+      g.beginPath(); g.arc(-r * 0.19, -r * 0.22, r * 0.36, 0, Math.PI * 2); g.fill(); g.stroke();
+    } else if (stageIdx === 2) {
+      // 夕方の海辺：水平線に沈む大きな赤い夕日と白い波・灯台
+      g.fillStyle = '#ff5722';
+      g.beginPath(); g.arc(r * 0.12, r * 0.18, r * 0.38, Math.PI, 0); g.fill(); g.stroke();
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(-r * 0.7, r * 0.44); g.quadraticCurveTo(0, r * 0.32, r * 0.7, r * 0.46); g.stroke();
+      g.strokeStyle = '#35312e';
+      g.fillStyle = '#ef5350';
+      g.fillRect(-r * 0.52, -r * 0.25, r * 0.2, r * 0.55); g.strokeRect(-r * 0.52, -r * 0.25, r * 0.2, r * 0.55);
+    } else {
+      // 夜の星空の町：三日月と輝く星・時計塔
+      g.fillStyle = '#ffee58';
+      g.beginPath(); g.arc(r * 0.32, -r * 0.28, r * 0.26, -Math.PI * 0.6, Math.PI * 0.6); g.closePath(); g.fill(); g.stroke();
+      g.beginPath(); g.arc(-r * 0.45, -r * 0.42, r * 0.1, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#7e57c2';
+      g.fillRect(-r * 0.28, -r * 0.18, r * 0.34, r * 0.6); g.strokeRect(-r * 0.28, -r * 0.18, r * 0.34, r * 0.6);
+    }
+    g.restore();
+
+    g.strokeStyle = '#35312e';
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.stroke();
+    g.restore();
+  }
+
+  // 半分ほど色を奪ったときに画面右端がペロッとめくれて「次の場面（または虹カオス）」が覗く予告演出
+  function drawNextStagePeekPreview(t) {
+    if (state.phase !== 'play' || !state.previewShown) return;
+
+    // 44% -> 78% に向かってめくれ幅が 85px -> 165px へぐんぐん大きくなる！
+    const prog = Math.max(0, Math.min(1, (state.stolenFraction - 0.44) / 0.34));
+    const bounce = Math.sin(state.previewBounce * Math.PI) * 26;
+    const flapW = 86 + prog * 84 + Math.sin(t * 4.5) * 7 + bounce;
+    const topY = 120;
+    const botY = 610;
+    const midY = (topY + botY) * 0.5;
+
+    ctx.save();
+    // めくれた奥から覗いている「次の時間帯の色鮮やかな世界」（最終4場面目では虹色のカオス世界が覗く！）
+    ctx.beginPath();
+    ctx.moveTo(VW, topY);
+    ctx.quadraticCurveTo(VW - flapW * 1.15, midY, VW, botY);
+    ctx.closePath();
+
+    ctx.save();
+    ctx.clip();
+    if (state.stageIdx < 3) {
+      drawBackground(ctx, state.stageIdx + 1, 'color', t);
+      const sortedNext = [...state.nextItems].sort((a, b) => a.z - b.z);
+      for (const nit of sortedNext) {
+        if (nit.x > VW - flapW * 1.6) {
+          drawWorldItemOn(ctx, nit, 'pureColor', t);
+        }
+      }
+    } else {
+      // 4場面目の半分到達時は「虹色カオス世界」がチラ見えする予告！
+      drawBackground(ctx, 0, 'chaos', t);
+    }
+    ctx.restore();
+
+    // 覗き窓の枠線
+    ctx.strokeStyle = '#35312e';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // ペロッと左側に折り返された白い画用紙の裏面カール
+    ctx.beginPath();
+    ctx.moveTo(VW, topY);
+    ctx.quadraticCurveTo(VW - flapW * 1.15, midY, VW, botY);
+    ctx.quadraticCurveTo(VW - flapW * 1.55, midY, VW, topY);
+    ctx.closePath();
+    const curlGrad = ctx.createLinearGradient(VW - flapW * 1.4, midY, VW - flapW * 0.5, midY);
+    curlGrad.addColorStop(0, '#e3dccb');
+    curlGrad.addColorStop(0.5, '#fffdf7');
+    curlGrad.addColorStop(1, '#d5cdba');
+    ctx.fillStyle = curlGrad;
+    ctx.fill();
+    ctx.stroke();
+
+    // 次の場面が何の時間帯かひと目で分かる丸エンブレムバッジ
+    const badgeX = VW - flapW * 0.56;
+    const badgeY = midY;
+    if (state.stageIdx < 3) {
+      drawStageEmblemIcon(ctx, state.stageIdx + 1, badgeX, badgeY, 34);
+    } else {
+      // 虹色バケツ爆発予告アイコン
+      ctx.fillStyle = hsl((t * 180) % 360, 90, 58);
+      ctx.strokeStyle = '#35312e';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, 32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 場面切り替えの絵本ページめくりトランジション＋時間帯エンブレム到着演出
+  function drawPageTurnTransition(t) {
+    if (state.phase !== 'pageTurn') return;
+
+    const ease = 1 - Math.pow(1 - Math.min(1, state.turnProgress), 3);
+    const splitX = VW * (1 - ease); // 右端(1280)から左端(0)へページがめくれる
+
+    // 右側（splitX より右）に新しい色とりどりの次の時間帯ステージが広がる！
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(splitX, 0, VW - splitX + 4, VH);
+    ctx.clip();
+
+    drawBackground(ctx, state.stageIdx + 1, 'color', t);
+    const sortedNext = [...state.nextItems].sort((a, b) => a.z - b.z);
+    for (const nit of sortedNext) {
+      drawWorldItemOn(ctx, nit, 'pureColor', t);
+    }
+    ctx.restore();
+
+    // めくれている紙の立体ロールと落ち影
+    const rollW = 54 * Math.sin(ease * Math.PI) + 12;
+    ctx.save();
+    const shadowGrad = ctx.createLinearGradient(splitX - 45, 0, splitX, 0);
+    shadowGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    shadowGrad.addColorStop(1, 'rgba(30,25,20,0.26)');
+    ctx.fillStyle = shadowGrad;
+    ctx.fillRect(splitX - 45, 0, 45, VH);
+
+    const pageGrad = ctx.createLinearGradient(splitX - rollW, 0, splitX + 8, 0);
+    pageGrad.addColorStop(0, '#dfd8c8');
+    pageGrad.addColorStop(0.55, '#fffef9');
+    pageGrad.addColorStop(1, '#cfc7b4');
+    ctx.fillStyle = pageGrad;
+    ctx.strokeStyle = '#35312e';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.rect(splitX - rollW, -10, rollW, VH + 20);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 新しい場面が始まった瞬間に「朝→昼→夕→夜」の切り替わりをはっきり示す4連タイムラインアイコン（文字なし・1.5秒でスッと消える）
+  function drawStageArrivalTimeline() {
+    if (state.stageArrivalBanner <= 0 || state.phase === 'chaos') return;
+    const alpha = Math.min(1, state.stageArrivalBanner * 1.6);
+    const yOff = (1 - alpha) * -28;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(VW * 0.5, 56 + yOff);
+
+    // 柔らかい白カプセル背景
+    ctx.fillStyle = 'rgba(255, 252, 244, 0.92)';
+    ctx.strokeStyle = '#35312e';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-175, -36, 350, 72, 36);
+    ctx.fill();
+    ctx.stroke();
+
+    for (let i = 0; i < 4; i++) {
+      const ix = -120 + i * 80;
+      if (i < 3) {
+        ctx.strokeStyle = i < state.stageIdx ? '#35312e' : 'rgba(53,49,46,0.25)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(ix + 24, 0);
+        ctx.lineTo(ix + 56, 0);
+        ctx.stroke();
+      }
+      const isCur = i === state.stageIdx;
+      const rad = isCur ? 26 : 18;
+      ctx.save();
+      if (!isCur && i > state.stageIdx) ctx.globalAlpha *= 0.48;
+      drawStageEmblemIcon(ctx, i, ix, 0, rad);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawBucketUI(t) {
+    let bx = BUCKET_POS.x;
+    let by = BUCKET_POS.y;
+    let scale = 1;
+
+    if (state.phase === 'bucketBurst') {
+      const moveP = Math.min(1, state.phaseTimer / 0.75);
+      const ease = 1 - Math.pow(1 - moveP, 3);
+      bx = BUCKET_POS.x * (1 - ease) + (VW * 0.5) * ease;
+      by = BUCKET_POS.y * (1 - ease) + (VH * 0.62) * ease;
+      scale = 1 + ease * 0.85 + Math.sin(state.phaseTimer * 38) * 0.08 * moveP;
+    }
+
+    const sq = Math.sin(state.bucketSquash * Math.PI) * 0.16;
+    ctx.save();
+    ctx.translate(bx + (Math.random() - 0.5) * state.bucketShake, by);
+    ctx.scale(scale * (1 + sq), scale * (1 - sq * 0.8));
+
+    const topW = 62;
+    const botW = 46;
+    const h = 118;
+
+    ctx.strokeStyle = '#5d4037';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(0, -h + 10, topW + 4, 0.1 * Math.PI, 0.9 * Math.PI);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-topW, -h);
+    ctx.lineTo(topW, -h);
+    ctx.lineTo(botW, 0);
+    ctx.lineTo(-botW, 0);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.fill();
+    ctx.clip();
+
+    const totalAmt = state.bucketLayers.reduce((acc, l) => acc + l.amount, 0);
+    const maxCap = Math.max(75, totalAmt);
+    const fillHeight = state.phase === 'chaos'
+      ? h * 0.92
+      : Math.min(h * 0.94, (totalAmt / maxCap) * h * 0.92);
+
+    let curY = 0;
+    for (let i = 0; i < state.bucketLayers.length; i++) {
+      const layer = state.bucketLayers[i];
+      const lh = totalAmt > 0 ? (layer.amount / totalAmt) * fillHeight : 0;
+      const yTop = curY - lh;
+
+      ctx.beginPath();
+      ctx.moveTo(-topW - 10, curY + 4);
+      ctx.lineTo(-topW - 10, yTop);
+      for (let wx = -topW - 10; wx <= topW + 10; wx += 14) {
+        const wave = Math.sin(wx * 0.09 + t * 3.5 + i) * 2.8;
+        ctx.lineTo(wx, yTop + wave);
+      }
+      ctx.lineTo(topW + 10, curY + 4);
+      ctx.closePath();
+
+      if (layer.rainbow) {
+        const rg = ctx.createLinearGradient(-topW, yTop, topW, yTop);
+        rg.addColorStop(0, '#ff4081');
+        rg.addColorStop(0.5, '#ffd600');
+        rg.addColorStop(1, '#00e5ff');
+        ctx.fillStyle = rg;
+      } else {
+        ctx.fillStyle = layer.color;
+      }
+      ctx.fill();
+      curY = yTop;
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.34)';
+    ctx.beginPath();
+    ctx.moveTo(-topW + 10, -h + 8);
+    ctx.lineTo(-topW + 24, -h + 8);
+    ctx.lineTo(-botW + 20, -6);
+    ctx.lineTo(-botW + 8, -6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = '#35312e';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-topW, -h);
+    ctx.lineTo(topW, -h);
+    ctx.lineTo(botW, 0);
+    ctx.lineTo(-botW, 0);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.fillStyle = state.phase === 'chaos' ? '#ffd600' : '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(0, -h, topW + 4, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const stars = Math.min(5, Math.floor((state.bucketLayers.length + state.totalChainCount * 0.6) / 4));
+    for (let s = 0; s < 5; s++) {
+      const sx = -40 + s * 20;
+      const sy = 16;
+      ctx.fillStyle = s < stars ? '#ffd600' : 'rgba(255,255,255,0.5)';
+      ctx.strokeStyle = '#35312e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawTopRightButtons(t) {
+    const sx = 1236;
+    const sy = 40;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.strokeStyle = '#35312e';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#35312e';
+    ctx.beginPath();
+    ctx.moveTo(sx - 10, sy - 5);
+    ctx.lineTo(sx - 4, sy - 5);
+    ctx.lineTo(sx + 4, sy - 11);
+    ctx.lineTo(sx + 4, sy + 11);
+    ctx.lineTo(sx - 4, sy + 5);
+    ctx.lineTo(sx - 10, sy + 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (SFX.muted) {
+      ctx.strokeStyle = '#ff2442';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx + 7, sy - 6); ctx.lineTo(sx + 15, sy + 6);
+      ctx.moveTo(sx + 15, sy - 6); ctx.lineTo(sx + 7, sy + 6);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(sx + 4, sy, 7, -0.6, 0.6);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (state.phase === 'chaos') {
+      const rx = 1156;
+      const ry = 42;
+      const pulse = 1 + Math.sin(t * 4) * 0.05;
+      ctx.save();
+      ctx.translate(rx, ry);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#35312e';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.rotate(-0.35);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.roundRect(-17, -10, 34, 20, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#29b6f6';
+      ctx.beginPath(); ctx.roundRect(-4, -10, 21, 20, [0, 5, 5, 0]); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 11. メイン更新ループ（30秒以上の放置でも世界が絶えず動き続ける）
+  // =========================================================================
+  let lastTime = performance.now();
+
+  function update(dt) {
+    state.time += dt;
+    state.idleTime += dt;
+    const t = state.time;
+
+    if (state.bucketSquash > 0) state.bucketSquash = Math.max(0, state.bucketSquash - dt * 1.8);
+    if (state.bucketShake > 0) state.bucketShake = Math.max(0, state.bucketShake - dt * 24);
+    if (state.previewBounce > 0) state.previewBounce = Math.max(0, state.previewBounce - dt * 1.9);
+    if (state.stageArrivalBanner > 0) state.stageArrivalBanner = Math.max(0, state.stageArrivalBanner - dt * 0.58);
+
+    const updateItemList = (arr) => {
+      for (const it of arr) {
+        if (it.popScale > 1) it.popScale = Math.max(1, it.popScale - dt * 1.8);
+        if (it.chainFlash > 0) it.chainFlash = Math.max(0, it.chainFlash - dt * 1.4);
+
+        const canMove = !it.stripped || state.phase === 'chaos';
+        if (canMove && it.walkRange > 0) {
+          const speedMul = state.phase === 'chaos' ? 1.65 : 1.0;
+          const prevX = it.x;
+          it.x = it.baseX + Math.sin(t * it.walkSpeed * speedMul + it.walkPhase) * it.walkRange;
+          if (Math.abs(it.x - prevX) > 0.01) {
+            it.facing = it.x >= prevX ? 1 : -1;
+          }
+        }
+
+        if (state.phase === 'play' && !it.stripped && it.peels.length > 0) {
+          if (Math.random() < dt * 0.85) {
+            const p = it.peels[Math.floor(Math.random() * it.peels.length)];
+            const col = it.type === 'cloud' ? it.subColor : it.color;
+            state.seepRings.push({
+              x: it.x + p.ox,
+              y: it.y + p.oy,
+              r: 6,
+              maxR: 26,
+              color: col,
+              alpha: 0.42
+            });
+          }
+        }
+      }
+    };
+
+    updateItemList(state.items);
+    if (state.nextItems.length > 0) updateItemList(state.nextItems);
+
+    // 30秒以上放置しても変化し続ける環境パーティクル
+    if (Math.random() < dt * 1.7) {
+      if (state.phase === 'chaos') {
+        const sw = CHAOS_SWATCHES[Math.floor(Math.random() * CHAOS_SWATCHES.length)];
+        state.ambientParticles.push({
+          kind: 'confetti',
+          x: Math.random() * VW,
+          y: -20,
+          vx: (Math.random() - 0.5) * 60,
+          vy: 70 + Math.random() * 80,
+          size: 7 + Math.random() * 6,
+          rot: Math.random() * 6,
+          color: sw.main,
+          life: 6
+        });
+      } else if (state.stageIdx === 0 || state.stageIdx === 1) {
+        state.ambientParticles.push({
+          kind: 'petal',
+          x: -20,
+          y: 120 + Math.random() * 500,
+          vx: 45 + Math.random() * 45,
+          vy: -10 + Math.random() * 25,
+          size: 6 + Math.random() * 5,
+          rot: Math.random() * 6,
+          color: bgColorRatio > 0.2 ? (state.stageIdx === 0 ? '#ffb2cc' : '#fff59d') : '#e0dcd3',
+          life: 14
+        });
+      } else if (state.stageIdx === 2) {
+        state.ambientParticles.push({
+          kind: 'bubble',
+          x: 120 + Math.random() * 1040,
+          y: 560,
+          vx: (Math.random() - 0.5) * 20,
+          vy: -35 - Math.random() * 25,
+          size: 5 + Math.random() * 6,
+          rot: 0,
+          color: bgColorRatio > 0.2 ? '#fff3e0' : '#ccc6ba',
+          life: 5
+        });
+      } else if (state.stageIdx === 3) {
+        state.ambientParticles.push({
+          kind: 'shootingStar',
+          x: 200 + Math.random() * 900,
+          y: 40 + Math.random() * 150,
+          vx: -220,
+          vy: 110,
+          size: 4,
+          rot: 0,
+          color: bgColorRatio > 0.2 ? '#fff59d' : '#9e988e',
+          life: 1.1
+        });
+      }
+    }
+
+    for (let i = state.scraps.length - 1; i >= 0; i--) {
+      const s = state.scraps[i];
+      s.t += dt * s.speed;
+      s.rot += dt * s.rotSpd;
+      if (s.t >= 1) {
+        addColorToBucket(s.color, s.hue, s.isRainbow);
+        state.scraps.splice(i, 1);
+      }
+    }
+
+    for (let i = state.chainArcs.length - 1; i >= 0; i--) {
+      state.chainArcs[i].life -= dt * 2.2;
+      if (state.chainArcs[i].life <= 0) state.chainArcs.splice(i, 1);
+    }
+
+    for (let i = state.seepRings.length - 1; i >= 0; i--) {
+      const sr = state.seepRings[i];
+      sr.r += (sr.maxR - sr.r) * dt * 4.5;
+      sr.alpha -= dt * 0.75;
+      if (sr.alpha <= 0.02) state.seepRings.splice(i, 1);
+    }
+
+    for (let i = state.ambientParticles.length - 1; i >= 0; i--) {
+      const p = state.ambientParticles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.kind === 'confetti') p.vy += 160 * dt;
+      if (p.kind === 'petal') p.y += Math.sin(t * 3 + i) * 20 * dt;
+      p.rot += dt * 3;
+      p.life -= dt;
+      if (p.life <= 0) state.ambientParticles.splice(i, 1);
+    }
+
+    for (let i = state.touchRipples.length - 1; i >= 0; i--) {
+      const tr = state.touchRipples[i];
+      tr.life -= dt * 2.6;
+      if (tr.life <= 0) state.touchRipples.splice(i, 1);
+    }
+
+    // フェーズ進行管理
+    if (state.phase === 'vacuumFinish') {
+      state.phaseTimer += dt;
+      // 吸い込みが完了して世界が真っ白になったのを一瞬見せてから線画コレクションへ保存！
+      if (state.phaseTimer >= 0.55) {
+        triggerStageClearCard();
+      }
+    } else if (state.phase === 'stageClear') {
+      state.phaseTimer += dt;
+      if (state.flyingCard) {
+        state.flyingCard.t = Math.min(1, state.phaseTimer / 0.78);
+      }
+      if (state.phaseTimer >= 0.85) {
+        if (!state.collectedStages.includes(state.stageIdx)) {
+          state.collectedStages.push(state.stageIdx);
+        }
+        state.flyingCard = null;
+
+        if (state.stageIdx < 3) {
+          // 絵本ページめくり遷移へ突入！次の時間帯場面が右からダイナミックに開く！
+          if (state.nextItems.length === 0) {
+            state.nextItems = buildStageItems(state.stageIdx + 1);
+          }
+          state.phase = 'pageTurn';
+          state.turnProgress = 0;
+          SFX.playPageTurn();
+        } else {
+          // 4場面すべて真っ白に制覇！最後にバケツが膨らんで大逆転爆発！
+          loadStage(0);
+          bgGrid.fill(0);
+          bgColorRatio = 0;
+          bgMaskCtx.clearRect(0, 0, MASK_W, MASK_H);
+          for (const it of state.items) {
+            it.colorRatio = 0;
+            it.stripped = true;
+          }
+          state.chaosSeed = 0;
+          state.chaosRevealRadius = 0;
+          state.stageArrivalBanner = 0;
+          state.phase = 'bucketBurst';
+          state.phaseTimer = 0;
+        }
+      }
+    } else if (state.phase === 'pageTurn') {
+      state.turnProgress += dt * 1.18;
+      if (state.turnProgress >= 1) {
+        const nextIdx = state.stageIdx + 1;
+        const prepared = state.nextItems;
+        state.nextItems = [];
+        loadStage(nextIdx);
+        if (prepared.length > 0) state.items = prepared;
+        state.phase = 'play';
+      }
+    } else if (state.phase === 'bucketBurst') {
+      state.phaseTimer += dt;
+      state.bucketShake = Math.min(18, state.phaseTimer * 16);
+      if (state.phaseTimer >= 1.25 && state.chaosRevealRadius === 0) {
+        SFX.playExplosion();
+        spawnConfettiBurst(VW * 0.5, VH * 0.55, 65);
+        state.chaosRevealRadius = 10;
+      }
+      if (state.chaosRevealRadius > 0) {
+        state.chaosRevealRadius += dt * 1600;
+        if (state.chaosRevealRadius > 1750) {
+          state.phase = 'chaos';
+          state.bucketShake = 0;
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 12. 描画ループ
+  // =========================================================================
+  function render() {
+    const t = state.time;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#fbf8ef';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    if (state.phase === 'chaos') {
+      drawBackground(ctx, state.stageIdx, 'chaos', t);
+      const sorted = [...state.items].sort((a, b) => a.z - b.z);
+      for (const it of sorted) drawWorldItemOn(ctx, it, 'chaos', t);
+    } else {
+      // 1) 真っ白な線画背景
+      drawBackground(ctx, state.stageIdx, 'line', t);
+
+      // 2) 未剥離のカラー背景をマスク合成
+      if (bgColorRatio > 0) {
+        bgColorCtx.save();
+        bgColorCtx.clearRect(0, 0, MASK_W, MASK_H);
+        bgColorCtx.scale(MASK_W / BG_W, MASK_H / BG_H);
+        bgColorCtx.translate(-BG_X, -BG_Y);
+        drawBackground(bgColorCtx, state.stageIdx, 'color', t);
+        bgColorCtx.restore();
+
+        bgColorCtx.save();
+        bgColorCtx.globalCompositeOperation = 'destination-in';
+        bgColorCtx.drawImage(bgMaskCanvas, 0, 0);
+        bgColorCtx.restore();
+
+        ctx.drawImage(bgColorCanvas, BG_X, BG_Y, BG_W, BG_H);
+      }
+
+      // 3) オブジェクト描画
+      const sorted = [...state.items].sort((a, b) => a.z - b.z);
+      for (const it of sorted) drawWorldItemOn(ctx, it, 'normal', t);
+
+      // 4) 半分奪ったときの右端めくれ次場面予告
+      drawNextStagePeekPreview(t);
+
+      // 5) 場面クリア後の絵本ページめくりトランジション
+      drawPageTurnTransition(t);
+
+      // 6) バケツ破裂時のカオススプラッシュ塗り替え
+      if (state.phase === 'bucketBurst' && state.chaosRevealRadius > 0) {
+        ctx.save();
+        ctx.beginPath();
+        const cx = VW * 0.5;
+        const cy = VH * 0.58;
+        for (let i = 0; i <= 36; i++) {
+          const a = (i / 36) * Math.PI * 2;
+          const wobble = Math.sin(a * 7 + t * 8) * 42;
+          const rad = state.chaosRevealRadius + wobble;
+          const px = cx + Math.cos(a) * rad;
+          const py = cy + Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.clip();
+
+        drawBackground(ctx, state.stageIdx, 'chaos', t);
+        for (const it of sorted) drawWorldItemOn(ctx, it, 'chaos', t);
+        ctx.restore();
+      }
+    }
+
+    // 水彩滲みリング
+    for (const sr of state.seepRings) {
+      ctx.save();
+      ctx.strokeStyle = sr.color;
+      ctx.globalAlpha = Math.max(0, sr.alpha);
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(sr.x, sr.y, sr.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 連鎖ライン
+    for (const arc of state.chainArcs) {
+      ctx.save();
+      ctx.strokeStyle = arc.color;
+      ctx.globalAlpha = Math.max(0, arc.life);
+      ctx.lineWidth = 5;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.moveTo(arc.x1, arc.y1);
+      ctx.quadraticCurveTo((arc.x1 + arc.x2) * 0.5, Math.min(arc.y1, arc.y2) - 55, arc.x2, arc.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 環境パーティクル
+    for (const p of state.ambientParticles) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      if (p.kind === 'shootingStar') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, 0); ctx.lineTo(28, -14);
+        ctx.stroke();
+      } else if (p.kind === 'bubble') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, p.size, 0, Math.PI * 2); ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size * 0.5, -p.size * 0.35, p.size, p.size * 0.7);
+      }
+      ctx.restore();
+    }
+
+    // バケツへ吸い込まれる色かけら
+    for (const s of state.scraps) {
+      const u = 1 - s.t;
+      const ex = BUCKET_POS.x;
+      const ey = BUCKET_POS.y - 115;
+      const x = u * u * s.sx + 2 * u * s.t * s.cx + s.t * s.t * ex;
+      const y = u * u * s.sy + 2 * u * s.t * s.cy + s.t * s.t * ey;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(s.rot);
+      ctx.fillStyle = s.isRainbow ? hsl((t * 360) % 360, 90, 58) : s.color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-s.size, -s.size * 0.5);
+      ctx.lineTo(s.size, -s.size * 0.2);
+      ctx.lineTo(0, s.size * 0.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 指の消しゴムタッチ波紋
+    for (const tr of state.touchRipples) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(53, 49, 46, 0.35)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.globalAlpha = Math.max(0, tr.life);
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(tr.x, tr.y, 42 * (1.2 - tr.life * 0.3), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawCollectedLineArtStrip();
+    drawStageArrivalTimeline();
+    drawBucketUI(t);
+    drawTopRightButtons(t);
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // =========================================================================
+  // 13. タッチ＆ドラッグ入力（開いた瞬間にすぐなぞって色を盗める）
+  // =========================================================================
+  const activePointers = new Map();
+
+  function startNewGame() {
+    state.bucketLayers = [];
+    state.totalColorStolen = 0;
+    state.totalChainCount = 0;
+    state.collectedStages = [];
+    state.flyingCard = null;
+    state.nextItems = [];
+    state.chaosRevealRadius = 0;
+    loadStage(0);
+    state.phase = 'play';
+  }
+
+  function handleTapButtons(wx, wy) {
+    if (Math.hypot(wx - 1236, wy - 40) < 30) {
+      SFX.toggleMute();
+      return true;
+    }
+
+    if (state.phase === 'chaos' && Math.hypot(wx - 1156, wy - 42) < 38) {
+      SFX.playStageClear();
+      startNewGame();
+      return true;
+    }
+
+    // カオスモード中：左上に溜まった4枚の線画コレクションカードをタップして各場面のカオス世界を切り替え！
+    if (state.phase === 'chaos') {
+      for (let idx = 0; idx < state.collectedStages.length; idx++) {
+        const sIdx = state.collectedStages[idx];
+        const cx = 16 + idx * (CARD_W + 8);
+        const cy = 14;
+        if (wx >= cx && wx <= cx + CARD_W && wy >= cy && wy <= cy + CARD_H) {
+          loadStage(sIdx);
+          state.stageArrivalBanner = 0;
+          SFX.playChaosBoing();
+          spawnConfettiBurst(cx + CARD_W * 0.5, cy + CARD_H * 0.5, 16);
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  function applyPointerStroke(x1, y1, x2, y2) {
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const steps = Math.max(1, Math.ceil(dist / 22));
+    for (let s = 0; s <= steps; s++) {
+      const ratio = s / steps;
+      const px = x1 + (x2 - x1) * ratio;
+      const py = y1 + (y2 - y1) * ratio;
+      if (state.phase === 'play') {
+        eraseAtPoint(px, py);
+      } else if (state.phase === 'chaos') {
+        interactChaosPoint(px, py);
+      }
+    }
+    state.touchRipples.push({ x: x2, y: y2, life: 1.0 });
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    SFX.init();
+    const pt = screenToWorld(e.clientX, e.clientY);
+    if (handleTapButtons(pt.x, pt.y)) return;
+
+    activePointers.set(e.pointerId, pt);
+    applyPointerStroke(pt.x, pt.y, pt.x, pt.y);
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    if (!activePointers.has(e.pointerId)) return;
+    const prev = activePointers.get(e.pointerId);
+    const cur = screenToWorld(e.clientX, e.clientY);
+    applyPointerStroke(prev.x, prev.y, cur.x, cur.y);
+    activePointers.set(e.pointerId, cur);
+  }, { passive: false });
+
+  function endPointer(e) {
+    activePointers.delete(e.pointerId);
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // 開始画面なし：開いた瞬間に色とりどりの「朝の村」が動き出してすぐ遊べる
+  loadStage(0);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
