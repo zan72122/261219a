@@ -1,0 +1,3047 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>まんいんでんしゃを おしておりる</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #23293a;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // Landscape virtual resolution tailored for iPad Pro 2020
+  const VW = 1200;
+  const VH = 820;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    viewScale = Math.min(cw / VW, ch / VH);
+    viewOffsetX = (cw - VW * viewScale) * 0.5;
+    viewOffsetY = (ch - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
+    c.closePath();
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function rand(a, b) {
+    return a + Math.random() * (b - a);
+  }
+
+  function pick(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  // =========================================================================
+  // Procedural WebAudio Engine (Gentle, low-volume, zero external files)
+  // =========================================================================
+  const Sound = {
+    ctx: null,
+    muted: false,
+    lastTiltTime: 0,
+    lastSlipTime: 0,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+    },
+
+    canPlay() {
+      return !this.muted && this.ctx && this.ctx.state === 'running';
+    },
+
+    playTilt(chainCount, pType) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastTiltTime < 0.04) return;
+      this.lastTiltTime = now;
+
+      if (pType === 'cello' || pType === 'tuba') {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const baseF = pType === 'tuba' ? 98 : 135;
+        osc.frequency.setValueAtTime(baseF, now);
+        osc.frequency.exponentialRampToValueAtTime(baseF * 1.32, now + 0.14);
+        osc.frequency.exponentialRampToValueAtTime(baseF * 0.88, now + 0.32);
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 500;
+        g.gain.setValueAtTime(0.14, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+        osc.connect(filter);
+        filter.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.35);
+        return;
+      }
+
+      const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77, 1046.5, 1174.66, 1318.5];
+      let base = notes[Math.min(chainCount, notes.length - 1)];
+      if (pType === 'kid') base *= 1.25;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(base * 0.86, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.12, now + 0.075);
+      osc.frequency.exponentialRampToValueAtTime(base, now + 0.15);
+      g.gain.setValueAtTime(0.11, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.18);
+    },
+
+    playFaceCollect() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(740, now);
+      osc.frequency.exponentialRampToValueAtTime(1180, now + 0.11);
+      g.gain.setValueAtTime(0.1, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+    },
+
+    playRackFall() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.exponentialRampToValueAtTime(230, now + 0.26);
+      g.gain.setValueAtTime(0.085, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.29);
+    },
+
+    playWaterSpill() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      for (let i = 0; i < 4; i++) {
+        const t = now + i * 0.05;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        const f = 430 + i * 95 + Math.random() * 50;
+        osc.frequency.setValueAtTime(f * 0.75, t);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.35, t + 0.055);
+        g.gain.setValueAtTime(0.085, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.07);
+      }
+    },
+
+    playUmbrellaOpen() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const len = Math.floor(this.ctx.sampleRate * 0.13);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1400;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.15, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(now);
+
+      const osc = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(640, now + 0.1);
+      og.gain.setValueAtTime(0.09, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(og);
+      og.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    },
+
+    playBoxPop() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(75, now + 0.13);
+      g.gain.setValueAtTime(0.14, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    },
+
+    playSlip() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastSlipTime < 0.3) return;
+      this.lastSlipTime = now;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(480, now);
+      osc.frequency.exponentialRampToValueAtTime(860, now + 0.1);
+      osc.frequency.exponentialRampToValueAtTime(610, now + 0.19);
+      g.gain.setValueAtTime(0.075, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.21);
+    },
+
+    playDoorHiss() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const len = Math.floor(this.ctx.sampleRate * 0.28);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.45));
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.value = 1800;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(now);
+    },
+
+    playStationChime() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const seq = [783.99, 987.77, 1174.66, 1567.98];
+      seq.forEach((freq, idx) => {
+        const t = now + idx * 0.11;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.11, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.38);
+      });
+    },
+
+    playUnlock() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const seq = [659.25, 880, 1108.73, 1318.5];
+      seq.forEach((f, i) => {
+        const t = now + i * 0.07;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0.11, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.23);
+      });
+    },
+
+    playTrackBeat(secondBeat) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(secondBeat ? 54 : 66, now);
+      osc.frequency.exponentialRampToValueAtTime(30, now + 0.07);
+      g.gain.setValueAtTime(0.036, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.085);
+    }
+  };
+
+  // =========================================================================
+  // Fixed Train Architecture & Quantity Specs
+  // Top Strip Height: 82px (fits large 48px-diameter surprised faces!)
+  // Doors: 3 (>= 2), Main Carriage Windows: 8 + 6 Door Glass = 14 (>= 8),
+  // Hanging Straps: 24 (>= 20), Ads & Decorations: 18 (>= 15),
+  // Rack Luggage: 16-20 (>= 12), Passengers: 46-52 in packed stages (>= 25)
+  // =========================================================================
+  const TOP_BAR_H = 82;
+
+  const DOORS = [
+    { id: 0, cx: 268, x: 202, w: 132, y: 208, h: 206, openAmt: 0, targetOpen: 0, isGoal: false },
+    { id: 1, cx: 590, x: 524, w: 132, y: 208, h: 206, openAmt: 0, targetOpen: 0, isGoal: true },
+    { id: 2, cx: 912, x: 846, w: 132, y: 208, h: 206, openAmt: 0, targetOpen: 0, isGoal: false }
+  ];
+
+  const MAIN_WINDOWS = [
+    { x: 38,  y: 230, w: 72, h: 108 },
+    { x: 120, y: 230, w: 72, h: 108 },
+    { x: 348, y: 230, w: 78, h: 108 },
+    { x: 436, y: 230, w: 78, h: 108 },
+    { x: 670, y: 230, w: 78, h: 108 },
+    { x: 758, y: 230, w: 78, h: 108 },
+    { x: 992, y: 230, w: 78, h: 108 },
+    { x: 1080, y: 230, w: 78, h: 108 }
+  ];
+
+  const RACK_BAYS = [
+    { x: 36,  w: 158, y: 190 },
+    { x: 346, w: 170, y: 190 },
+    { x: 668, w: 170, y: 190 },
+    { x: 990, w: 170, y: 190 }
+  ];
+
+  // 24 Hanging Straps (2 ceiling rails x 12 straps)
+  const STRAPS = [];
+  for (let row = 0; row < 2; row++) {
+    for (let i = 0; i < 12; i++) {
+      STRAPS.push({
+        row,
+        anchorX: 74 + i * 95 + (row === 1 ? 22 : -10),
+        anchorY: row === 0 ? 98 : 110,
+        len: row === 0 ? 50 : 58,
+        angle: rand(-0.08, 0.08),
+        angVel: 0,
+        color: i % 4 === 0 ? '#f6b93b' : '#e6e9ef'
+      });
+    }
+  }
+
+  // 18 Ads & Decorations (10 swaying ceiling posters + 8 wall posters, zero text)
+  const AD_MOTIFS = [
+    'donut', 'penguin', 'watermelon', 'rocket', 'whale',
+    'cat', 'mtfuji', 'icecream', 'sunflower', 'dino',
+    'strawberry', 'train', 'rainbow', 'octopus', 'panda',
+    'star', 'tulip', 'balloon'
+  ];
+  const AD_BG = ['#ffeaa7', '#dff9fb', '#ffcccc', '#d1f2eb', '#f8efba', '#e8daef', '#fadbd8', '#d6eaf8'];
+
+  const CEILING_ADS = [];
+  for (let i = 0; i < 10; i++) {
+    CEILING_ADS.push({
+      x: 92 + i * 108,
+      y: 86,
+      w: 64,
+      h: 42,
+      motif: AD_MOTIFS[i],
+      bg: AD_BG[i % AD_BG.length],
+      angle: 0,
+      angVel: 0
+    });
+  }
+
+  const WALL_ADS = [
+    { x: 48,   y: 348, w: 54, h: 35, motif: AD_MOTIFS[10], bg: '#fff3cd' },
+    { x: 130,  y: 348, w: 54, h: 35, motif: AD_MOTIFS[11], bg: '#d4efdf' },
+    { x: 358,  y: 348, w: 54, h: 35, motif: AD_MOTIFS[12], bg: '#fce4ec' },
+    { x: 446,  y: 348, w: 54, h: 35, motif: AD_MOTIFS[13], bg: '#e3f2fd' },
+    { x: 680,  y: 348, w: 54, h: 35, motif: AD_MOTIFS[14], bg: '#e8f8f5' },
+    { x: 768,  y: 348, w: 54, h: 35, motif: AD_MOTIFS[15], bg: '#fef9e7' },
+    { x: 1002, y: 348, w: 54, h: 35, motif: AD_MOTIFS[16], bg: '#f5eef8' },
+    { x: 1090, y: 348, w: 54, h: 35, motif: AD_MOTIFS[17], bg: '#fbeee6' }
+  ];
+
+  // =========================================================================
+  // 4 Fast-Paced Time Stages (Full cycle within < 50s idle, ~25-35s active!)
+  // (1) 朝の満員（乗客ぎっしり 46人）
+  // (2) 次の駅で少し降りて隙間ができる（21人）
+  // (3) また満員に戻って荷物が増える（52人 + 網棚20個）
+  // (4) 終点近くで一気に空いてドアが大きく開く（7人 + 全ドア大開放）
+  // =========================================================================
+  const STAGE_DURATION = 12.0;
+
+  const STAGES = [
+    {
+      id: 0,
+      passengerCount: 46,
+      rackTargetCount: 16,
+      allDoorsOpen: false,
+      skyTop: '#74b9ff',
+      skyBot: '#dff9fb',
+      hillColor: '#7bed9f',
+      buildingPalette: ['#f7f1e3', '#d1ccc0', '#ffeaa7', '#fab1a0', '#c7ecee'],
+      sceneryType: 'morning'
+    },
+    {
+      id: 1,
+      passengerCount: 21,
+      rackTargetCount: 14,
+      allDoorsOpen: false,
+      skyTop: '#48dbfb',
+      skyBot: '#f5f6fa',
+      hillColor: '#55efc4',
+      buildingPalette: ['#ffffff', '#dfe6e9', '#a8e6cf', '#ffd3b6'],
+      sceneryType: 'river'
+    },
+    {
+      id: 2,
+      passengerCount: 52,
+      rackTargetCount: 20,
+      allDoorsOpen: false,
+      skyTop: '#eb4d4b',
+      skyBot: '#f9ca24',
+      hillColor: '#6a4c93',
+      buildingPalette: ['#574b90', '#786fa6', '#f8a5c2', '#e77f67'],
+      sceneryType: 'sunset'
+    },
+    {
+      id: 3,
+      passengerCount: 7,
+      rackTargetCount: 13,
+      allDoorsOpen: true,
+      skyTop: '#192a56',
+      skyBot: '#40739e',
+      hillColor: '#273c75',
+      buildingPalette: ['#2f3640', '#353b48', '#485460'],
+      sceneryType: 'terminal'
+    }
+  ];
+
+  // =========================================================================
+  // Game State & Collections
+  // =========================================================================
+  let currentStageIdx = 0;
+  let stageTimer = 0;
+  let trainSpeed = 250;
+  let targetTrainSpeed = 250;
+  let sceneryScroll = 0;
+  let passingTrainX = -1600;
+  let passingTrainTimer = 8.0;
+
+  let globalTime = 0;
+  let trackBeatAcc = 0;
+  let trackBeatPhase = 0;
+  let curveTimer = 5.5;
+  let curveSway = 0;
+  let curveSwayVel = 0;
+  let trainRockX = 0;
+  let trainRockY = 0;
+
+  let exitCelebration = 0;
+  let exitDoorX = 590;
+  let stationStopTimer = 0;
+  let hasTouchedYet = false;
+
+  // (A) LARGE Surprised Face Collection Strip (1 big face at a time lining up!)
+  const MAX_VISIBLE_BIG_FACES = 14;
+  const FACE_SLOT_START_X = 44;
+  const FACE_SLOT_STEP_X = 60;
+  const FACE_SLOT_Y = 42;
+  const collectedFaces = [];
+  const flyingFaces = [];
+
+  // Bonus wacky passenger types unlocked as big surprised faces accumulate!
+  // (Core diverse types: backpack, stroller, cello, umbrella, kid, shopper are mixed in RIGHT FROM THE START!)
+  const UNLOCKS = [
+    { type: 'balloon',   need: 4,  unlocked: false, popAnim: 0, color: '#54a0ff' },
+    { type: 'plushbear', need: 8,  unlocked: false, popAnim: 0, color: '#e67e22' },
+    { type: 'tuba',      need: 12, unlocked: false, popAnim: 0, color: '#f1c40f' },
+    { type: 'giftstack', need: 16, unlocked: false, popAnim: 0, color: '#ff6b81' }
+  ];
+
+  // (B) Persistent Floor Accumulations (Bags, Open Umbrellas, Boxes, Oranges, Water Puddles)
+  const rackItems = [];
+  const fallingItems = [];
+  const floorItems = [];
+  const cornerHeap = [];
+  const puddles = [];
+  const particles = [];
+
+  // Crowd & Departing Walkers
+  const passengers = [];
+  const departingWalkers = [];
+  let dominoChainCount = 0;
+  let dominoResetTimer = 0;
+
+  // Player: Child with Big Red Hat
+  const player = {
+    x: 590,
+    y: 758,
+    vx: 0,
+    vy: 0,
+    radius: 25,
+    facingX: 0,
+    walkCycle: 0,
+    pushStrain: 0,
+    slipGlow: 0,
+    slipTimer: 0,
+    blinkTimer: 2.5
+  };
+
+  const pointer = {
+    active: false,
+    id: null,
+    x: 590,
+    y: 758
+  };
+
+  // =========================================================================
+  // Overhead Rack Luggage
+  // =========================================================================
+  const LUGGAGE_KINDS = ['water', 'umbrella', 'box', 'bag'];
+  const UMBRELLA_COLORS = ['#ff6b81', '#1e90ff', '#feca57', '#2ed573', '#a55eea', '#ff9f43'];
+  const BAG_COLORS = ['#5f27cd', '#ff9f43', '#10ac84', '#576574', '#ee5253', '#0abde3'];
+
+  function populateRack(targetCount) {
+    const slots = [];
+    const perBay = Math.ceil(targetCount / 4);
+    for (let b = 0; b < RACK_BAYS.length; b++) {
+      const bay = RACK_BAYS[b];
+      for (let s = 0; s < perBay; s++) {
+        const sx = bay.x + 16 + (s % 4) * ((bay.w - 32) / 3);
+        const sy = bay.y - (s >= 4 ? 17 : 4);
+        slots.push({ x: sx, y: sy });
+      }
+    }
+
+    for (let i = 0; i < slots.length && rackItems.length < targetCount; i++) {
+      const sl = slots[i];
+      const occupied = rackItems.some(it => Math.abs(it.x - sl.x) < 18 && Math.abs(it.y - sl.y) < 11);
+      if (!occupied) {
+        const kind = LUGGAGE_KINDS[(rackItems.length + i) % LUGGAGE_KINDS.length];
+        rackItems.push({
+          kind,
+          x: sl.x,
+          y: sl.y,
+          wobble: 0,
+          wobbleVel: 0,
+          color: kind === 'umbrella' ? pick(UMBRELLA_COLORS) : pick(BAG_COLORS),
+          popScale: 0.15
+        });
+      }
+    }
+  }
+
+  function dropRackItem(idx, impulseX) {
+    if (idx < 0 || idx >= rackItems.length) return;
+    const it = rackItems.splice(idx, 1)[0];
+    Sound.playRackFall();
+    fallingItems.push({
+      kind: it.kind,
+      color: it.color,
+      x: it.x,
+      y: it.y,
+      vx: impulseX || rand(-70, 70),
+      vy: rand(-65, -20),
+      gravity: 560,
+      targetFloorY: clamp(435 + Math.random() * 290, 435, 735),
+      rot: 0,
+      rotVel: rand(-7, 7),
+      bonkedId: -1
+    });
+  }
+
+  function landItemOnFloor(f) {
+    if (floorItems.length > 64) {
+      const old = floorItems.shift();
+      if (cornerHeap.length < 44) {
+        cornerHeap.push({
+          x: old.x < 600 ? rand(48, 150) : rand(1050, 1152),
+          y: rand(428, 535),
+          color: old.color
+        });
+      }
+    }
+
+    if (f.kind === 'water') {
+      Sound.playWaterSpill();
+      puddles.push({
+        x: clamp(f.x + rand(-18, 18), 85, 1115),
+        y: clamp(f.targetFloorY + 6, 432, 765),
+        rx: 8,
+        ry: 5,
+        targetRx: rand(48, 74),
+        targetRy: rand(25, 38),
+        seed: Math.random() * Math.PI * 2
+      });
+      if (puddles.length > 22) {
+        puddles[1].targetRx = Math.min(98, puddles[1].targetRx + 14);
+        puddles[1].targetRy = Math.min(50, puddles[1].targetRy + 7);
+        puddles.shift();
+      }
+      floorItems.push({
+        kind: 'water_bag',
+        color: '#48dbfb',
+        x: f.x,
+        y: f.targetFloorY,
+        vx: f.vx * 0.3,
+        vy: rand(-20, 20),
+        rot: rand(-0.5, 0.5),
+        radius: 17
+      });
+      floorItems.push({
+        kind: 'bottle',
+        color: '#74b9ff',
+        x: f.x + rand(12, 26),
+        y: f.targetFloorY + rand(-8, 10),
+        vx: rand(35, 90),
+        vy: rand(-25, 25),
+        rot: rand(0, Math.PI),
+        radius: 11
+      });
+      spawnSplashParticles(f.x, f.targetFloorY, '#48dbfb', 12);
+    } else if (f.kind === 'umbrella') {
+      Sound.playUmbrellaOpen();
+      floorItems.push({
+        kind: 'open_umbrella',
+        color: f.color,
+        x: f.x,
+        y: f.targetFloorY,
+        vx: f.vx * 0.35,
+        vy: rand(-25, 25),
+        rot: rand(-0.6, 0.6),
+        openAnim: 0.15,
+        radius: 29
+      });
+      spawnSplashParticles(f.x, f.targetFloorY, f.color, 8);
+    } else if (f.kind === 'box') {
+      Sound.playBoxPop();
+      floorItems.push({
+        kind: 'open_box',
+        color: '#d9a773',
+        x: f.x,
+        y: f.targetFloorY,
+        vx: f.vx * 0.2,
+        vy: 0,
+        rot: rand(-0.25, 0.25),
+        radius: 20
+      });
+      for (let m = 0; m < 4; m++) {
+        const ang = (m / 4) * Math.PI * 2 + rand(-0.3, 0.3);
+        floorItems.push({
+          kind: 'orange',
+          color: '#ff9f1a',
+          x: f.x,
+          y: f.targetFloorY,
+          vx: Math.cos(ang) * rand(55, 115),
+          vy: Math.sin(ang) * rand(35, 75),
+          rot: 0,
+          radius: 9
+        });
+      }
+    } else {
+      Sound.playBoxPop();
+      floorItems.push({
+        kind: 'squished_bag',
+        color: f.color,
+        x: f.x,
+        y: f.targetFloorY,
+        vx: f.vx * 0.25,
+        vy: rand(-15, 15),
+        rot: rand(-0.4, 0.4),
+        radius: 19
+      });
+    }
+  }
+
+  function spawnSplashParticles(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const a = rand(-Math.PI, 0);
+      const sp = rand(45, 165);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 30,
+        g: 360,
+        life: rand(0.35, 0.65),
+        maxLife: 0.65,
+        size: rand(3.5, 7),
+        color,
+        shape: 'circle'
+      });
+    }
+  }
+
+  function spawnConfetti(x, y, count) {
+    const cols = ['#ff4757', '#ffa502', '#2ed573', '#1e90ff', '#ff6b81', '#eccc68'];
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(80, 290);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 110,
+        g: 260,
+        life: rand(0.65, 1.15),
+        maxLife: 1.15,
+        size: rand(5, 9),
+        color: pick(cols),
+        shape: 'star'
+      });
+    }
+  }
+
+  // =========================================================================
+  // Rich Passenger Types & Dense Sardine-Can Crowd Generation
+  // Diverse types mixed right from frame 0:
+  // 'backpack' (大きなリュック), 'stroller' (ベビーカー), 'cello' (大きな楽器ケース),
+  // 'umbrella' (傘を持つ人), 'kid' (子ども), 'shopper' (ネギ買い物袋),
+  // 'grandma' (お団子ヘア), 'normal' (スーツ・私服・帽子など多彩)
+  // Plus face-collection unlockable bonus types:
+  // 'balloon', 'plushbear', 'tuba', 'giftstack'
+  // =========================================================================
+  const COAT_PALETTE = [
+    '#4b6584', '#3867d6', '#20bf6b', '#eb3b5a', '#fa8231',
+    '#8854d0', '#0fb9b1', '#f7b731', '#a55eea', '#fc5c65',
+    '#45aaf2', '#26de81', '#778ca3', '#d1d8e0', '#e15f41', '#546de5'
+  ];
+  const KID_COAT_PALETTE = ['#fed330', '#45aaf2', '#26de81', '#ff9ff3', '#ff793f', '#706fd3'];
+  const HAIR_PALETTE = ['#2d3436', '#4a3222', '#6d4c3d', '#1e272e', '#8c6239', '#57606f', '#b33939'];
+  const SKIN_PALETTE = ['#ffe2c4', '#ffd1a4', '#f7cba0', '#ebb886'];
+
+  // Diverse initial pool so every crowd looks vividly varied from the very first second!
+  const INITIAL_TYPE_POOL = [
+    'backpack', 'stroller', 'cello', 'umbrella', 'kid',
+    'shopper', 'grandma', 'backpack', 'umbrella', 'kid',
+    'cello', 'stroller', 'normal', 'normal', 'normal'
+  ];
+
+  let nextPassengerUid = 1;
+
+  function makePassenger(hx, hy, forcedType, indexHint) {
+    let type = forcedType;
+    if (!type) {
+      const unlockedTypes = UNLOCKS.filter(u => u.unlocked).map(u => u.type);
+      if (unlockedTypes.length > 0 && Math.random() < 0.22) {
+        type = pick(unlockedTypes);
+      } else if (indexHint !== undefined) {
+        type = INITIAL_TYPE_POOL[indexHint % INITIAL_TYPE_POOL.length];
+      } else {
+        type = pick(INITIAL_TYPE_POOL);
+      }
+    }
+
+    const radiusMap = {
+      normal: 29,
+      grandma: 28,
+      shopper: 31,
+      umbrella: 31,
+      kid: 24,
+      backpack: 35,
+      stroller: 38,
+      cello: 34,
+      balloon: 31,
+      plushbear: 35,
+      tuba: 36,
+      giftstack: 34
+    };
+
+    const isKid = type === 'kid';
+    const isGrandma = type === 'grandma';
+
+    let hairStyle = Math.floor(rand(0, 5)); // 0:cap/short, 1:bob, 2:pigtails, 3:curly, 4:bun/hat
+    if (isKid) hairStyle = Math.random() < 0.5 ? 2 : 5; // pigtails or yellow school cap
+    if (isGrandma) hairStyle = 4; // silver bun
+
+    return {
+      uid: nextPassengerUid++,
+      type,
+      homeX: hx,
+      homeY: hy,
+      x: hx,
+      y: hy,
+      vx: 0,
+      vy: 0,
+      radius: radiusMap[type] || 29,
+      heightScale: isKid ? rand(0.73, 0.80) : (isGrandma ? rand(0.86, 0.92) : rand(0.96, 1.12)),
+      bodyWidth: isKid ? 34 : rand(44, 52),
+      coatColor: isKid ? pick(KID_COAT_PALETTE) : pick(COAT_PALETTE),
+      subColor: pick(UMBRELLA_COLORS),
+      hairColor: isGrandma ? '#dfe4ea' : pick(HAIR_PALETTE),
+      skinColor: pick(SKIN_PALETTE),
+      hairStyle,
+      hatColor: isKid ? '#fed330' : (type === 'backpack' ? '#20bf6b' : null),
+      glasses: !isKid && Math.random() < (isGrandma ? 0.65 : 0.28),
+      umbrellaPop: 0,
+      tilt: 0,
+      tiltVel: 0,
+      surprisedTimer: 0,
+      exprKind: Math.floor(rand(0, 4)),
+      gaveFaceWave: false,
+      idlePhase: rand(0, Math.PI * 2)
+    };
+  }
+
+  function selectGoalDoorsForStage(stIdx) {
+    const st = STAGES[stIdx];
+    if (st.allDoorsOpen) {
+      DOORS.forEach(d => {
+        d.isGoal = true;
+        d.targetOpen = 1.0;
+      });
+    } else {
+      let bestId = 1;
+      if (globalTime < 0.2) {
+        bestId = 1;
+      } else if (player.x < 430) {
+        bestId = 2;
+      } else if (player.x > 770) {
+        bestId = 0;
+      } else {
+        bestId = Math.random() < 0.5 ? 0 : 2;
+      }
+
+      DOORS.forEach(d => {
+        d.isGoal = (d.id === bestId);
+        d.targetOpen = 0;
+      });
+    }
+  }
+
+  function buildCrowdForStage(stIdx, initialLoad) {
+    const st = STAGES[stIdx];
+    const targetN = st.passengerCount;
+
+    // Have excess passengers step off at the station
+    while (passengers.length > targetN) {
+      const idx = Math.floor(Math.random() * passengers.length);
+      const removed = passengers.splice(idx, 1)[0];
+      if (!initialLoad) {
+        const nearestDoor = DOORS.reduce((best, d) =>
+          Math.abs(d.cx - removed.x) < Math.abs(best.cx - removed.x) ? d : best, DOORS[1]);
+        departingWalkers.push({
+          x: removed.x,
+          y: removed.y,
+          tx: nearestDoor.cx + rand(-26, 26),
+          ty: 396,
+          coatColor: removed.coatColor,
+          hairColor: removed.hairColor,
+          alpha: 1
+        });
+      }
+    }
+
+    // Generate a dense shoulder-to-shoulder honeycomb grid across the ENTIRE carriage floor
+    // From y=428 (right against the doors) down to y=754 (wrapping tightly around the player!)
+    const candidateSpots = [];
+    const cols = 12;
+    const rows = 6;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const stagger = (r % 2 === 0 ? -20 : 20);
+        const gx = 68 + c * ((VW - 136) / (cols - 1)) + stagger + rand(-11, 11);
+        const gy = 428 + r * 63 + rand(-9, 9);
+        candidateSpots.push({
+          x: clamp(gx, 56, 1144),
+          y: clamp(gy, 422, 756)
+        });
+      }
+    }
+
+    // For packed stages (Stage 1 & Stage 3), prioritize central & front-of-player wall first
+    // so there are no empty lanes and the sardine-can squeeze is immediate!
+    candidateSpots.sort((a, b) => {
+      const scoreA = Math.abs(a.x - 590) * 0.35 + Math.random() * 260;
+      const scoreB = Math.abs(b.x - 590) * 0.35 + Math.random() * 260;
+      return scoreA - scoreB;
+    });
+
+    const minClearPlayer = initialLoad ? 56 : 62;
+    const minSpacing = targetN >= 44 ? 46 : 64;
+
+    let spotCursor = 0;
+    let typeCounter = passengers.length;
+    while (passengers.length < targetN && spotCursor < candidateSpots.length * 2) {
+      const sp = candidateSpots[spotCursor % candidateSpots.length];
+      spotCursor++;
+
+      // Leave only a tiny pocket right on the red-hat child so the child is surrounded on 3 sides!
+      if (Math.hypot(sp.x - player.x, (sp.y - player.y) * 1.15) < minClearPlayer) continue;
+
+      const relax = spotCursor >= candidateSpots.length ? 0.72 : 1.0;
+      const tooClose = passengers.some(p =>
+        Math.hypot(p.homeX - sp.x, (p.homeY - sp.y) * 1.15) < minSpacing * relax
+      );
+      if (tooClose) continue;
+
+      const np = makePassenger(sp.x, sp.y, null, typeCounter++);
+      if (!initialLoad) {
+        const nd = DOORS.reduce((best, d) =>
+          Math.abs(d.cx - sp.x) < Math.abs(best.cx - sp.x) ? d : best, DOORS[1]);
+        np.x = nd.cx + rand(-34, 34);
+        np.y = 418;
+      }
+      passengers.push(np);
+    }
+
+    // Re-pack existing passengers gently when returning to super-packed Stage 1 or 3
+    if (!initialLoad && targetN >= 44) {
+      for (let i = 0; i < passengers.length; i++) {
+        const p = passengers[i];
+        p.homeX = clamp(p.homeX + rand(-18, 18), 58, 1142);
+        p.homeY = clamp(p.homeY + rand(-12, 12), 424, 752);
+        if (Math.hypot(p.homeX - player.x, p.homeY - player.y) < 58) {
+          p.homeY = clamp(player.y - 68, 424, 700);
+        }
+      }
+    }
+
+    populateRack(st.rackTargetCount);
+    selectGoalDoorsForStage(stIdx);
+  }
+
+  function advanceToNextStage(viaPlayerExit) {
+    currentStageIdx = (currentStageIdx + 1) % STAGES.length;
+    stageTimer = 0;
+    stationStopTimer = 1.25;
+    Sound.playDoorHiss();
+
+    DOORS.forEach(d => {
+      d.targetOpen = 1.0;
+    });
+
+    if (viaPlayerExit) {
+      player.x = clamp(590 + rand(-170, 170), 230, 970);
+      player.y = 758;
+      player.vx = 0;
+      player.vy = 0;
+    }
+
+    buildCrowdForStage(currentStageIdx, false);
+  }
+
+  // =========================================================================
+  // BIG Surprised Face Collection & Special Passenger Escalation
+  // =========================================================================
+  function getFaceSlotX(displayIndex) {
+    return FACE_SLOT_START_X + displayIndex * FACE_SLOT_STEP_X;
+  }
+
+  function awardSurprisedFace(p) {
+    if (p.gaveFaceWave) return;
+    p.gaveFaceWave = true;
+
+    const predictedVisibleCount = Math.min(MAX_VISIBLE_BIG_FACES, collectedFaces.length + flyingFaces.length + 1);
+    const slotIdx = Math.max(0, predictedVisibleCount - 1);
+    const targetX = getFaceSlotX(slotIdx);
+
+    flyingFaces.push({
+      x: p.x + trainRockX,
+      y: p.y - 62 + trainRockY,
+      tx: targetX,
+      ty: FACE_SLOT_Y,
+      t: 0,
+      hairColor: p.hairColor,
+      skinColor: p.skinColor,
+      hairStyle: p.hairStyle,
+      hatColor: p.hatColor,
+      glasses: p.glasses,
+      exprKind: p.exprKind,
+      pType: p.type,
+      subColor: p.subColor
+    });
+  }
+
+  function checkSpecialUnlocks() {
+    const count = collectedFaces.length;
+    UNLOCKS.forEach(u => {
+      if (!u.unlocked && count >= u.need) {
+        u.unlocked = true;
+        u.popAnim = 1.0;
+        Sound.playUnlock();
+        // Spawn 2 of the newly unlocked wacky passenger type right away!
+        for (let k = 0; k < 2; k++) {
+          const door = DOORS[(k + currentStageIdx) % DOORS.length];
+          const hx = clamp(door.cx + rand(-110, 110), 90, 1110);
+          const hy = rand(455, 680);
+          const sp = makePassenger(hx, hy, u.type);
+          sp.x = door.cx + rand(-20, 20);
+          sp.y = 422;
+          passengers.push(sp);
+          spawnConfetti(hx, hy - 35, 14);
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // Pointer Input (Tap & Drag only, zero precision needed)
+  // =========================================================================
+  function clientToVirtual(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.unlock();
+    const pt = clientToVirtual(e.clientX, e.clientY);
+
+    // Top-right sound mute toggle
+    if (pt.x >= 1140 && pt.x <= 1198 && pt.y >= 8 && pt.y <= 74) {
+      Sound.muted = !Sound.muted;
+      return;
+    }
+
+    hasTouchedYet = true;
+
+    // Tapping overhead rack items drops them!
+    for (let i = rackItems.length - 1; i >= 0; i--) {
+      const r = rackItems[i];
+      if (Math.hypot(pt.x - r.x, pt.y - r.y) < 38) {
+        dropRackItem(i, rand(-85, 85));
+        return;
+      }
+    }
+
+    // Tapping hanging straps swings them!
+    for (let i = 0; i < STRAPS.length; i++) {
+      const st = STRAPS[i];
+      const bx = st.anchorX + Math.sin(st.angle) * st.len;
+      const by = st.anchorY + Math.cos(st.angle) * st.len;
+      if (Math.hypot(pt.x - bx, pt.y - by) < 28) {
+        st.angVel += rand(-6, 6) || 4.5;
+      }
+    }
+
+    pointer.active = true;
+    pointer.id = e.pointerId;
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointer.active || e.pointerId !== pointer.id) return;
+    e.preventDefault();
+    const pt = clientToVirtual(e.clientX, e.clientY);
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+  }, { passive: false });
+
+  function endPointer(e) {
+    if (pointer.active && e.pointerId === pointer.id) {
+      pointer.active = false;
+      pointer.id = null;
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+  // =========================================================================
+  // Initialize Stage 1 (Packed Morning Rush Right Away!)
+  // =========================================================================
+  buildCrowdForStage(0, true);
+
+  // =========================================================================
+  // Physics & Simulation Loop
+  // =========================================================================
+  function computeFloorSlipAt(x, y) {
+    let slip = Math.min(0.45, (floorItems.length * 0.012) + (puddles.length * 0.028));
+    for (let i = 0; i < puddles.length; i++) {
+      const p = puddles[i];
+      const dx = (x - p.x) / Math.max(12, p.rx);
+      const dy = (y - p.y) / Math.max(10, p.ry);
+      if (dx * dx + dy * dy < 1.15) {
+        slip = Math.max(slip, 0.94);
+        break;
+      }
+    }
+    for (let i = 0; i < floorItems.length; i++) {
+      const it = floorItems[i];
+      if (Math.hypot(x - it.x, y - it.y) < it.radius + 18) {
+        slip = Math.max(slip, 0.74);
+        break;
+      }
+    }
+    return slip;
+  }
+
+  function update(dt) {
+    globalTime += dt;
+
+    if (dominoResetTimer > 0) {
+      dominoResetTimer -= dt;
+      if (dominoResetTimer <= 0) dominoChainCount = 0;
+    }
+
+    // Station stop vs cruising motion
+    if (stationStopTimer > 0) {
+      stationStopTimer -= dt;
+      targetTrainSpeed = 0;
+      if (stationStopTimer <= 0 && !STAGES[currentStageIdx].allDoorsOpen) {
+        DOORS.forEach(d => {
+          d.targetOpen = 0;
+        });
+        Sound.playDoorHiss();
+      }
+    } else {
+      targetTrainSpeed = STAGES[currentStageIdx].allDoorsOpen ? 165 : 270;
+    }
+    trainSpeed = lerp(trainSpeed, targetTrainSpeed, dt * 3.0);
+    sceneryScroll += trainSpeed * dt;
+
+    // Passing opposite train outside windows
+    passingTrainTimer -= dt;
+    if (passingTrainTimer <= 0) {
+      passingTrainX = VW + 320;
+      passingTrainTimer = rand(9, 14);
+    }
+    if (passingTrainX > -1700) {
+      passingTrainX -= (760 + trainSpeed) * dt;
+    }
+
+    // Rhythmic train rocking & periodic curve sway (keeps 30s+ idle play lively)
+    const speedRatio = clamp(trainSpeed / 260, 0, 1);
+    trackBeatAcc += dt * speedRatio;
+    if (trackBeatAcc > (trackBeatPhase === 0 ? 0.23 : 0.98)) {
+      trackBeatAcc = 0;
+      Sound.playTrackBeat(trackBeatPhase === 1);
+      trackBeatPhase = 1 - trackBeatPhase;
+    }
+
+    curveTimer -= dt;
+    if (curveTimer <= 0 && speedRatio > 0.35) {
+      curveTimer = rand(5.2, 8.2);
+      curveSwayVel += (Math.random() < 0.5 ? -1 : 1) * rand(1.3, 2.1);
+      if (rackItems.length > 4 && Math.random() < 0.7) {
+        const rIdx = Math.floor(Math.random() * rackItems.length);
+        dropRackItem(rIdx, curveSwayVel * 52);
+      }
+    }
+    curveSwayVel += (-curveSway * 5.2 - curveSwayVel * 2.1) * dt;
+    curveSway += curveSwayVel * dt;
+
+    trainRockX = Math.sin(globalTime * 4.5) * 3.0 * speedRatio + curveSway * 17;
+    trainRockY = Math.abs(Math.sin(globalTime * 7.0)) * 2.5 * speedRatio;
+
+    // Brisk stage progression: reaches all 4 stages well under 1 minute!
+    stageTimer += dt;
+    if (stageTimer >= STAGE_DURATION && exitCelebration <= 0) {
+      advanceToNextStage(false);
+    }
+
+    // Update Doors (Stage 4 opens extra wide!)
+    DOORS.forEach(d => {
+      if (d.isGoal && exitCelebration <= 0) {
+        const distToDoor = Math.hypot(player.x - d.cx, player.y - 418);
+        if (distToDoor < 116 && d.targetOpen < 1) {
+          d.targetOpen = 1.0;
+          Sound.playDoorHiss();
+        }
+      }
+      d.openAmt = lerp(d.openAmt, d.targetOpen, dt * 7.0);
+    });
+
+    // Update 24 Straps & 10 Ceiling Ads
+    const swayAccel = -curveSwayVel * 3.3 + Math.sin(globalTime * 4.5) * 0.48 * speedRatio;
+    for (let i = 0; i < STRAPS.length; i++) {
+      const st = STRAPS[i];
+      st.angVel += (-st.angle * 16 - st.angVel * 2.6 + swayAccel) * dt;
+      st.angle = clamp(st.angle + st.angVel * dt, -0.85, 0.85);
+    }
+    for (let i = 0; i < CEILING_ADS.length; i++) {
+      const ad = CEILING_ADS[i];
+      ad.angVel += (-ad.angle * 18 - ad.angVel * 3.2 + swayAccel * 0.65) * dt;
+      ad.angle = clamp(ad.angle + ad.angVel * dt, -0.45, 0.45);
+    }
+
+    // Update Rack Items
+    for (let i = 0; i < rackItems.length; i++) {
+      const r = rackItems[i];
+      r.popScale = Math.min(1, r.popScale + dt * 4.5);
+      r.wobbleVel += (-r.wobble * 22 - r.wobbleVel * 3.5 + swayAccel * 1.45) * dt;
+      r.wobble += r.wobbleVel * dt;
+    }
+
+    // Update Falling Rack Items
+    for (let i = fallingItems.length - 1; i >= 0; i--) {
+      const f = fallingItems[i];
+      f.vy += f.gravity * dt;
+      f.x = clamp(f.x + f.vx * dt, 70, 1130);
+      f.y += f.vy * dt;
+      f.rot += f.rotVel * dt;
+
+      for (let j = 0; j < passengers.length; j++) {
+        const p = passengers[j];
+        if (p.uid !== f.bonkedId && Math.abs(f.x - p.x) < p.radius + 10 && Math.abs(f.y - (p.y - 58)) < 28) {
+          f.bonkedId = p.uid;
+          f.vy = -95;
+          f.vx += (f.x >= p.x ? 1 : -1) * 58;
+          const dir = f.vx >= 0 ? 1 : -1;
+          p.tiltVel += dir * 6.8;
+          p.surprisedTimer = 1.7;
+          if (p.type === 'umbrella') p.umbrellaPop = 1.0;
+          Sound.playTilt(dominoChainCount++, p.type);
+          dominoResetTimer = 1.1;
+          awardSurprisedFace(p);
+          break;
+        }
+      }
+
+      if (f.y >= f.targetFloorY) {
+        landItemOnFloor(f);
+        fallingItems.splice(i, 1);
+      }
+    }
+
+    // Update Puddles
+    for (let i = 0; i < puddles.length; i++) {
+      const pd = puddles[i];
+      pd.rx = lerp(pd.rx, pd.targetRx, dt * 2.4);
+      pd.ry = lerp(pd.ry, pd.targetRy, dt * 2.4);
+    }
+
+    // Update Floor Items
+    for (let i = 0; i < floorItems.length; i++) {
+      const it = floorItems[i];
+      if (it.openAnim !== undefined && it.openAnim < 1) {
+        it.openAnim = Math.min(1, it.openAnim + dt * 5.8);
+      }
+      it.vx += curveSwayVel * 15 * dt;
+      it.x += it.vx * dt;
+      it.y += it.vy * dt;
+      it.rot += it.vx * 0.012 * dt;
+      it.vx *= Math.pow(0.14, dt);
+      it.vy *= Math.pow(0.14, dt);
+      it.x = clamp(it.x, 70, 1130);
+      it.y = clamp(it.y, 424, 772);
+
+      const dx = it.x - player.x;
+      const dy = it.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < it.radius + player.radius && dist > 0.01) {
+        const pushSpd = Math.hypot(player.vx, player.vy) * 0.78 + 80;
+        it.vx += (dx / dist) * pushSpd;
+        it.vy += (dy / dist) * pushSpd * 0.7;
+      }
+    }
+
+    // Player Movement & Exit Celebration
+    if (exitCelebration > 0) {
+      exitCelebration -= dt;
+      player.x = lerp(player.x, exitDoorX, dt * 7);
+      player.y = lerp(player.y, 382, dt * 6);
+      if (exitCelebration <= 0) {
+        advanceToNextStage(true);
+      }
+    } else {
+      const localSlip = computeFloorSlipAt(player.x, player.y);
+      if (localSlip > 0.55 && Math.hypot(player.vx, player.vy) > 85) {
+        player.slipTimer = 0.45;
+        Sound.playSlip();
+        if (Math.random() < 0.38) {
+          particles.push({
+            x: player.x + rand(-12, 12),
+            y: player.y + 4,
+            vx: -player.vx * 0.25 + rand(-35, 35),
+            vy: rand(-55, -15),
+            g: 220,
+            life: 0.35,
+            maxLife: 0.35,
+            size: rand(3, 5.5),
+            color: localSlip > 0.85 ? '#48dbfb' : '#ffeaa7',
+            shape: 'circle'
+          });
+        }
+      }
+      if (player.slipTimer > 0) player.slipTimer -= dt;
+      player.slipGlow = lerp(player.slipGlow, localSlip, dt * 6);
+
+      if (pointer.active) {
+        const tx = clamp(pointer.x, 72, 1128);
+        const ty = clamp(pointer.y, 396, 774);
+        const dx = tx - player.x;
+        const dy = ty - player.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 4) {
+          const pullStrength = lerp(1480, 1020, localSlip);
+          const dirX = dx / dist;
+          const dirY = dy / dist;
+          const factor = Math.min(1, dist / 60);
+          player.vx += dirX * pullStrength * factor * dt;
+          player.vy += dirY * pullStrength * factor * dt;
+          if (Math.abs(dirX) > 0.15) player.facingX = dirX;
+        }
+      } else {
+        player.vx += curveSwayVel * 24 * dt;
+      }
+
+      const frictionBase = lerp(0.0018, 0.19, clamp(localSlip + (player.slipTimer > 0 ? 0.3 : 0), 0, 1));
+      const damp = Math.pow(frictionBase, dt);
+      player.vx *= damp;
+      player.vy *= damp;
+
+      const maxSpd = lerp(340, 490, localSlip);
+      const curSpd = Math.hypot(player.vx, player.vy);
+      if (curSpd > maxSpd) {
+        player.vx = (player.vx / curSpd) * maxSpd;
+        player.vy = (player.vy / curSpd) * maxSpd;
+      }
+
+      player.x += player.vx * dt;
+      player.y += player.vy * dt;
+      player.walkCycle += curSpd * 0.045 * dt;
+      player.pushStrain = Math.max(0, player.pushStrain - dt * 3);
+
+      player.blinkTimer -= dt;
+      if (player.blinkTimer < -0.14) player.blinkTimer = rand(2.2, 4.5);
+
+      let reachedExit = false;
+      const doorCatchWidth = STAGES[currentStageIdx].allDoorsOpen ? 64 : 56;
+      for (let dIdx = 0; dIdx < DOORS.length; dIdx++) {
+        const d = DOORS[dIdx];
+        if (d.isGoal && d.openAmt > 0.42) {
+          if (player.y <= 434 && Math.abs(player.x - d.cx) < doorCatchWidth) {
+            reachedExit = true;
+            exitDoorX = d.cx;
+            break;
+          }
+        }
+      }
+
+      if (reachedExit) {
+        exitCelebration = 0.85;
+        Sound.playStationChime();
+        spawnConfetti(exitDoorX, 392, 34);
+      } else {
+        player.x = clamp(player.x, 70, 1130);
+        player.y = clamp(player.y, 414, 774);
+      }
+    }
+
+    // =======================================================================
+    // Stubborn Sardine-Can Passenger Wall + Domino Chain Physics
+    // =======================================================================
+    for (let i = 0; i < passengers.length; i++) {
+      const p = passengers[i];
+
+      // Stubborn return to packed spot (never politely yields!)
+      const hdx = p.homeX - p.x;
+      const hdy = p.homeY - p.y;
+      p.vx += hdx * 14.5 * dt;
+      p.vy += hdy * 14.5 * dt;
+      p.vx *= Math.pow(0.02, dt);
+      p.vy *= Math.pow(0.02, dt);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      // Idle sardine-can jostle + upright recovery spring
+      const trainTiltForce = curveSwayVel * 1.5 + Math.sin(globalTime * 3.8 + p.idlePhase) * 0.16 * speedRatio;
+      p.tiltVel += (-p.tilt * 11.5 - p.tiltVel * 2.4 + trainTiltForce) * dt;
+      p.tilt = clamp(p.tilt + p.tiltVel * dt, -1.1, 1.1);
+
+      if (p.umbrellaPop > 0) {
+        p.umbrellaPop = Math.max(0, p.umbrellaPop - dt * 1.1);
+      }
+
+      if (Math.abs(p.tilt) > 0.33) {
+        p.surprisedTimer = Math.max(p.surprisedTimer, 0.95);
+        if (p.type === 'umbrella' && p.umbrellaPop <= 0.1) {
+          p.umbrellaPop = 1.0;
+        }
+        awardSurprisedFace(p);
+
+        // Tall props & rear passengers knock luggage off overhead racks!
+        const reachBonus = (p.type === 'cello' || p.type === 'tuba' || p.type === 'giftstack') ? 190
+          : (p.type === 'backpack' || p.type === 'umbrella' ? 110 : 0);
+        if ((p.y < 525 + reachBonus || dominoChainCount >= 4) && Math.abs(p.tiltVel) > 1.75 && rackItems.length > 0) {
+          let bestIdx = -1;
+          let bestDist = 140;
+          for (let r = 0; r < rackItems.length; r++) {
+            const d = Math.abs(rackItems[r].x - p.x);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = r;
+            }
+          }
+          if (bestIdx !== -1 && Math.random() < 0.34) {
+            dropRackItem(bestIdx, Math.sign(p.tilt) * rand(45, 115));
+          }
+        }
+      } else if (Math.abs(p.tilt) < 0.14) {
+        p.gaveFaceWave = false;
+      }
+
+      if (p.surprisedTimer > 0) p.surprisedTimer -= dt;
+
+      // Player pushing through the stubborn human wall
+      if (exitCelebration <= 0) {
+        const dx = p.x - player.x;
+        const dy = (p.y - player.y) * 1.12;
+        const dist = Math.hypot(dx, dy);
+        const minDist = p.radius + player.radius - 4;
+        if (dist < minDist && dist > 0.001) {
+          const overlap = minDist - dist;
+          const nx = dx / dist;
+          const ny = (p.y - player.y) / dist;
+
+          const slipBoost = 1 + player.slipGlow * 0.65;
+          // Player feels heavy resistance from the wall, yet steadily wedges them open!
+          player.x -= nx * overlap * 0.36;
+          player.y -= ny * overlap * 0.36;
+          p.x += nx * overlap * 0.76;
+          p.y += ny * overlap * 0.64;
+          p.vx += nx * 175 * slipBoost;
+          p.vy += ny * 140 * slipBoost;
+
+          player.pushStrain = 1.0;
+
+          const tiltDir = nx >= 0 ? 1 : -1;
+          const prevTilt = Math.abs(p.tilt);
+          p.tiltVel += tiltDir * (7.5 * slipBoost);
+          if (prevTilt < 0.28) {
+            Sound.playTilt(dominoChainCount++, p.type);
+            dominoResetTimer = 1.2;
+            stageTimer += 0.22; // Pushing actively brings the next station even quicker!
+            particles.push({
+              x: (player.x + p.x) * 0.5,
+              y: (player.y + p.y) * 0.5 - 30,
+              vx: tiltDir * rand(35, 85),
+              vy: rand(-75, -25),
+              g: 180,
+              life: 0.32,
+              maxLife: 0.32,
+              size: 6.5,
+              color: '#ffeaa7',
+              shape: 'star'
+            });
+          }
+        }
+      }
+    }
+
+    // Passenger-to-Passenger Domino Chain Reaction
+    for (let i = 0; i < passengers.length; i++) {
+      const a = passengers[i];
+      if (Math.abs(a.tilt) < 0.23) continue;
+
+      const leanReachX = a.x + Math.sin(a.tilt) * 48;
+      const leanDir = Math.sign(a.tilt);
+      const extraSpan = (a.type === 'stroller' || a.type === 'tuba') ? 24
+        : (a.type === 'backpack' || a.type === 'umbrella' || a.type === 'plushbear' ? 16 : 0);
+
+      for (let j = 0; j < passengers.length; j++) {
+        if (i === j) continue;
+        const b = passengers[j];
+        const dx = b.x - leanReachX;
+        const dy = b.y - a.y;
+        if (Math.abs(dy) < 48 + extraSpan && Math.abs(dx) < b.radius + 20 + extraSpan) {
+          if ((b.x - a.x) * leanDir > -10) {
+            const wasUpright = Math.abs(b.tilt) < 0.26;
+            b.tiltVel += leanDir * 26 * dt * (1 + Math.abs(a.tilt));
+            b.vx += leanDir * 180 * dt;
+            if (wasUpright && Math.abs(b.tilt + b.tiltVel * 0.08) >= 0.26) {
+              Sound.playTilt(dominoChainCount++, b.type);
+              dominoResetTimer = 1.2;
+              for (let s = 0; s < STRAPS.length; s++) {
+                if (Math.abs(STRAPS[s].anchorX - b.x) < 40) {
+                  STRAPS[s].angVel += leanDir * 3.8;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Update Flying BIG Surprised Faces landing one-by-one into the Top Strip
+    for (let i = flyingFaces.length - 1; i >= 0; i--) {
+      const ff = flyingFaces[i];
+      ff.t += dt * 2.1;
+      if (ff.t >= 1) {
+        Sound.playFaceCollect();
+        collectedFaces.push({
+          hairColor: ff.hairColor,
+          skinColor: ff.skinColor,
+          hairStyle: ff.hairStyle,
+          hatColor: ff.hatColor,
+          glasses: ff.glasses,
+          exprKind: ff.exprKind,
+          pType: ff.pType,
+          subColor: ff.subColor,
+          pop: 1.0
+        });
+        flyingFaces.splice(i, 1);
+        checkSpecialUnlocks();
+      }
+    }
+
+    for (let i = 0; i < collectedFaces.length; i++) {
+      if (collectedFaces[i].pop > 0) {
+        collectedFaces[i].pop = Math.max(0, collectedFaces[i].pop - dt * 3.2);
+      }
+    }
+    UNLOCKS.forEach(u => {
+      if (u.popAnim > 0) u.popAnim = Math.max(0, u.popAnim - dt * 1.8);
+    });
+
+    // Departing Walkers
+    for (let i = departingWalkers.length - 1; i >= 0; i--) {
+      const w = departingWalkers[i];
+      w.x = lerp(w.x, w.tx, dt * 5.0);
+      w.y = lerp(w.y, w.ty, dt * 5.0);
+      w.alpha -= dt * 1.3;
+      if (w.alpha <= 0) departingWalkers.splice(i, 1);
+    }
+
+    // Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.vy += pt.g * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.life -= dt;
+      if (pt.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // =========================================================================
+  // Rendering Functions
+  // =========================================================================
+  function drawStar(c, cx, cy, r, pts) {
+    c.beginPath();
+    for (let i = 0; i < pts * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const a = (i * Math.PI) / pts - Math.PI * 0.5;
+      const px = cx + Math.cos(a) * rad;
+      const py = cy + Math.sin(a) * rad;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.fill();
+  }
+
+  function drawWindowScenery(wx, wy, ww, wh) {
+    const st = STAGES[currentStageIdx];
+    ctx.save();
+    roundRectPath(ctx, wx, wy, ww, wh, 9);
+    ctx.clip();
+
+    const grad = ctx.createLinearGradient(0, wy, 0, wy + wh);
+    grad.addColorStop(0, st.skyTop);
+    grad.addColorStop(1, st.skyBot);
+    ctx.fillStyle = grad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    if (st.sceneryType === 'terminal') {
+      ctx.fillStyle = '#fff9c4';
+      for (let s = 0; s < 14; s++) {
+        const sx = ((s * 97 - sceneryScroll * 0.04) % 1200 + 1200) % 1200;
+        const sy = wy + 12 + (s * 29) % 42;
+        if (sx >= wx - 5 && sx <= wx + ww + 5) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, (s % 2) + 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else {
+      ctx.fillStyle = st.sceneryType === 'sunset' ? 'rgba(255,220,180,0.75)' : 'rgba(255,255,255,0.85)';
+      for (let k = 0; k < 7; k++) {
+        const cx = ((k * 210 - sceneryScroll * 0.12) % 1400 + 1400) % 1400 - 100;
+        const cy = wy + 22 + (k % 3) * 13;
+        if (cx + 45 >= wx && cx - 45 <= wx + ww) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+          ctx.arc(cx + 12, cy - 4, 16, 0, Math.PI * 2);
+          ctx.arc(cx + 25, cy + 1, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Hills
+    ctx.fillStyle = st.hillColor;
+    ctx.beginPath();
+    ctx.moveTo(wx, wy + wh);
+    for (let px = wx - 10; px <= wx + ww + 15; px += 15) {
+      const worldX = px + sceneryScroll * 0.25;
+      const hy = wy + wh - 26 - Math.sin(worldX * 0.008) * 11 - Math.cos(worldX * 0.019) * 7;
+      ctx.lineTo(px, hy);
+    }
+    ctx.lineTo(wx + ww + 15, wy + wh);
+    ctx.closePath();
+    ctx.fill();
+
+    // River Truss or Buildings
+    if (st.sceneryType === 'river') {
+      ctx.fillStyle = '#0abde3';
+      ctx.fillRect(wx, wy + wh - 26, ww, 26);
+      ctx.strokeStyle = '#ee5253';
+      ctx.lineWidth = 4;
+      const step = 64;
+      const startB = Math.floor((wx + sceneryScroll * 0.75) / step) * step;
+      for (let bx = startB; bx < wx + ww + sceneryScroll * 0.75 + step; bx += step) {
+        const sx = bx - sceneryScroll * 0.75;
+        ctx.beginPath();
+        ctx.moveTo(sx, wy + wh);
+        ctx.lineTo(sx + step * 0.5, wy + 10);
+        ctx.lineTo(sx + step, wy + wh);
+        ctx.stroke();
+      }
+    } else {
+      const bStep = 58;
+      const firstIdx = Math.floor((wx + sceneryScroll * 0.55) / bStep);
+      const lastIdx = Math.ceil((wx + ww + sceneryScroll * 0.55) / bStep);
+      for (let idx = firstIdx; idx <= lastIdx; idx++) {
+        const bx = idx * bStep - sceneryScroll * 0.55;
+        const bh = 26 + (Math.abs(idx * 37) % 42);
+        const bw = 44;
+        const by = wy + wh - bh;
+        ctx.fillStyle = st.buildingPalette[Math.abs(idx) % st.buildingPalette.length];
+        ctx.fillRect(bx, by, bw, bh);
+        if (st.sceneryType === 'terminal' || st.sceneryType === 'sunset') {
+          ctx.fillStyle = '#ffeaa7';
+          for (let r = by + 6; r < wy + wh - 6; r += 10) {
+            ctx.fillRect(bx + 7, r, 6, 5);
+            ctx.fillRect(bx + 20, r, 6, 5);
+            ctx.fillRect(bx + 32, r, 5, 5);
+          }
+        }
+      }
+    }
+
+    if (stationStopTimer > 0 || trainSpeed < 45) {
+      ctx.fillStyle = 'rgba(245, 246, 250, 0.88)';
+      ctx.fillRect(wx, wy + wh - 24, ww, 24);
+      ctx.fillStyle = '#ff9f43';
+      ctx.fillRect(wx, wy + wh - 24, ww, 5);
+    }
+
+    if (passingTrainX < wx + ww + 20 && passingTrainX + 680 > wx - 20) {
+      ctx.fillStyle = '#f5f6fa';
+      ctx.fillRect(passingTrainX, wy + 16, 680, wh - 16);
+      ctx.fillStyle = '#00a8ff';
+      ctx.fillRect(passingTrainX, wy + 54, 680, 12);
+      ctx.fillStyle = '#7ed6df';
+      for (let pw = passingTrainX + 22; pw < passingTrainX + 660; pw += 58) {
+        if (pw + 38 >= wx && pw <= wx + ww) {
+          ctx.fillRect(pw, wy + 24, 38, 24);
+        }
+      }
+    }
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(wx + 10, wy + wh - 12);
+    ctx.lineTo(wx + 32, wy + 12);
+    ctx.stroke();
+
+    ctx.restore();
+
+    ctx.strokeStyle = '#7f8fa6';
+    ctx.lineWidth = 3.5;
+    roundRectPath(ctx, wx, wy, ww, wh, 9);
+    ctx.stroke();
+  }
+
+  function drawAdMotif(motif, cx, cy, s) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    switch (motif) {
+      case 'donut':
+        ctx.fillStyle = '#e58e26';
+        ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff7979';
+        ctx.beginPath(); ctx.arc(0, -1, 10, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(0, 0, 4.5, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'penguin':
+        ctx.fillStyle = '#2f3640';
+        ctx.beginPath(); ctx.ellipse(0, 2, 10, 13, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.ellipse(0, 4, 6.5, 9, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffa502';
+        ctx.beginPath(); ctx.moveTo(-3, -3); ctx.lineTo(3, -3); ctx.lineTo(0, 1); ctx.fill();
+        break;
+      case 'watermelon':
+        ctx.fillStyle = '#2ed573';
+        ctx.beginPath(); ctx.arc(0, -3, 14, 0, Math.PI); ctx.fill();
+        ctx.fillStyle = '#ff4757';
+        ctx.beginPath(); ctx.arc(0, -3, 11, 0, Math.PI); ctx.fill();
+        ctx.fillStyle = '#2f3542';
+        ctx.fillRect(-5, 1, 2, 2); ctx.fillRect(0, 3, 2, 2); ctx.fillRect(4, 1, 2, 2);
+        break;
+      case 'rocket':
+        ctx.fillStyle = '#ff6b81';
+        ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(8, 6); ctx.lineTo(-8, 6); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#70a1ff';
+        ctx.beginPath(); ctx.arc(0, -2, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffa502';
+        ctx.beginPath(); ctx.moveTo(-5, 6); ctx.lineTo(0, 14); ctx.lineTo(5, 6); ctx.fill();
+        break;
+      case 'whale':
+        ctx.fillStyle = '#1e90ff';
+        ctx.beginPath(); ctx.ellipse(-2, 3, 13, 8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#70a1ff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-3, -5); ctx.quadraticCurveTo(-8, -13, -12, -9); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-3, -5); ctx.quadraticCurveTo(2, -13, 6, -9); ctx.stroke();
+        break;
+      case 'cat':
+        ctx.fillStyle = '#ffa502';
+        ctx.beginPath();
+        ctx.moveTo(-10, -2); ctx.lineTo(-9, -13); ctx.lineTo(-2, -7);
+        ctx.lineTo(2, -7); ctx.lineTo(9, -13); ctx.lineTo(10, -2);
+        ctx.arc(0, 1, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2f3542';
+        ctx.beginPath(); ctx.arc(-4, 0, 1.8, 0, Math.PI * 2); ctx.arc(4, 0, 1.8, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'mtfuji':
+        ctx.fillStyle = '#3742fa';
+        ctx.beginPath(); ctx.moveTo(-15, 11); ctx.lineTo(-4, -10); ctx.lineTo(4, -10); ctx.lineTo(15, 11); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.moveTo(-7, -4); ctx.lineTo(-4, -10); ctx.lineTo(4, -10); ctx.lineTo(7, -4); ctx.lineTo(2, -2); ctx.lineTo(-2, -5); ctx.closePath(); ctx.fill();
+        break;
+      case 'icecream':
+        ctx.fillStyle = '#e58e26';
+        ctx.beginPath(); ctx.moveTo(-6, 1); ctx.lineTo(6, 1); ctx.lineTo(0, 14); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#ff9ff3';
+        ctx.beginPath(); ctx.arc(0, -3, 8, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'sunflower':
+        ctx.fillStyle = '#ffa502';
+        for (let a = 0; a < 8; a++) {
+          ctx.beginPath();
+          ctx.arc(Math.cos(a * Math.PI / 4) * 8, Math.sin(a * Math.PI / 4) * 8, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#5c4033';
+        ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+        break;
+      default:
+        ctx.fillStyle = '#ff6348';
+        drawStar(ctx, 0, 0, 12, 5);
+        break;
+    }
+    ctx.restore();
+  }
+
+  function drawCarriageBackground() {
+    ctx.save();
+    ctx.translate(trainRockX, trainRockY);
+
+    // Upper ceiling & wall shell
+    const ceilGrad = ctx.createLinearGradient(0, TOP_BAR_H, 0, 210);
+    ceilGrad.addColorStop(0, '#dfe4ea');
+    ceilGrad.addColorStop(1, '#f1f2f6');
+    ctx.fillStyle = ceilGrad;
+    ctx.fillRect(-30, TOP_BAR_H, VW + 60, 134);
+
+    // Back wall
+    ctx.fillStyle = '#eae6df';
+    ctx.fillRect(-30, 206, VW + 60, 210);
+
+    // Blue train line trim
+    ctx.fillStyle = '#70a1ff';
+    ctx.fillRect(-30, 202, VW + 60, 7);
+
+    // 8 Main Windows
+    for (let i = 0; i < MAIN_WINDOWS.length; i++) {
+      const w = MAIN_WINDOWS[i];
+      drawWindowScenery(w.x, w.y, w.w, w.h);
+    }
+
+    // 8 Wall Posters
+    for (let i = 0; i < WALL_ADS.length; i++) {
+      const ad = WALL_ADS[i];
+      ctx.fillStyle = ad.bg;
+      roundRectPath(ctx, ad.x, ad.y, ad.w, ad.h, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#b2bec3';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      drawAdMotif(ad.motif, ad.x + ad.w * 0.5, ad.y + ad.h * 0.5, 0.84);
+    }
+
+    // 3 Double-Leaf Sliding Train Doors (Stage 4 opens extra wide!)
+    const isTerminalWide = STAGES[currentStageIdx].allDoorsOpen;
+    for (let i = 0; i < DOORS.length; i++) {
+      const d = DOORS[i];
+      drawWindowScenery(d.x, d.y, d.w, d.h);
+
+      if (d.openAmt > 0.05) {
+        ctx.fillStyle = '#dcdde1';
+        ctx.fillRect(d.x, d.y + d.h - 26, d.w, 26);
+        ctx.fillStyle = '#fbc531';
+        ctx.fillRect(d.x, d.y + d.h - 26, d.w, 6);
+      }
+
+      const leafW = d.w * 0.5;
+      const maxSlide = isTerminalWide ? (leafW - 2) : (leafW - 10);
+      const slide = d.openAmt * maxSlide;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(d.x - 4, d.y, d.w + 8, d.h);
+      ctx.clip();
+
+      // Left door leaf
+      const lx = d.x - slide;
+      ctx.fillStyle = '#ced6e0';
+      ctx.fillRect(lx, d.y, leafW, d.h);
+      ctx.strokeStyle = '#747d8c';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(lx, d.y, leafW, d.h);
+      drawWindowScenery(lx + 10, d.y + 22, leafW - 20, 90);
+
+      // Right door leaf
+      const rx = d.x + leafW + slide;
+      ctx.fillStyle = '#ced6e0';
+      ctx.fillRect(rx, d.y, leafW, d.h);
+      ctx.strokeRect(rx, d.y, leafW, d.h);
+      drawWindowScenery(rx + 10, d.y + 22, leafW - 20, 90);
+
+      ctx.restore();
+
+      ctx.strokeStyle = d.isGoal ? '#ffa502' : '#747d8c';
+      ctx.lineWidth = d.isGoal ? 5 : 3;
+      ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+      if (d.isGoal) {
+        const pulse = 0.5 + 0.5 * Math.sin(globalTime * 7);
+        ctx.fillStyle = '#2ed573';
+        roundRectPath(ctx, d.cx - 24, d.y - 24, 48, 20, 5);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(d.cx, d.y - 16, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(d.cx - 3, d.y - 12, 6, 6);
+
+        const beamGrad = ctx.createRadialGradient(d.cx, 416, 10, d.cx, 442, isTerminalWide ? 120 : 95);
+        beamGrad.addColorStop(0, `rgba(255, 215, 64, ${0.46 + pulse * 0.22})`);
+        beamGrad.addColorStop(1, 'rgba(255, 215, 64, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.ellipse(d.cx, 442, isTerminalWide ? 115 : 92, 44, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Train Floor
+    const floorGrad = ctx.createLinearGradient(0, 412, 0, VH + 20);
+    floorGrad.addColorStop(0, '#c8d0d8');
+    floorGrad.addColorStop(1, '#a5b1c2');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-30, 412, VW + 60, VH - 392);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 505); ctx.lineTo(VW, 505);
+    ctx.moveTo(0, 668); ctx.lineTo(VW, 668);
+    ctx.stroke();
+
+    for (let i = 0; i < DOORS.length; i++) {
+      const d = DOORS[i];
+      ctx.fillStyle = '#f6b93b';
+      roundRectPath(ctx, d.x + 6, 415, d.w - 12, 14, 3);
+      ctx.fill();
+
+      if (d.isGoal) {
+        const bob = Math.sin(globalTime * 6.5) * 6;
+        ctx.fillStyle = '#ff9f1a';
+        ctx.beginPath();
+        ctx.moveTo(d.cx, 420 + bob);
+        ctx.lineTo(d.cx - 22, 446 + bob);
+        ctx.lineTo(d.cx + 22, 446 + bob);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Water Puddles
+    for (let i = 0; i < puddles.length; i++) {
+      const pd = puddles[i];
+      ctx.save();
+      ctx.translate(pd.x, pd.y);
+      ctx.fillStyle = 'rgba(72, 219, 251, 0.5)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let a = 0; a <= 20; a++) {
+        const ang = (a / 20) * Math.PI * 2;
+        const wob = 1 + Math.sin(ang * 3 + pd.seed + globalTime * 2) * 0.11;
+        const px = Math.cos(ang) * pd.rx * wob;
+        const py = Math.sin(ang) * pd.ry * wob;
+        if (a === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-pd.rx * 0.28, -pd.ry * 0.25, pd.rx * 0.22, pd.ry * 0.14, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Corner Overflow Heap
+    for (let i = 0; i < cornerHeap.length; i++) {
+      const ch = cornerHeap[i];
+      ctx.fillStyle = ch.color;
+      ctx.beginPath();
+      ctx.arc(ch.x, ch.y, 13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Overhead Racks + Perched Rack Luggage
+    ctx.strokeStyle = '#95a5a6';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < RACK_BAYS.length; i++) {
+      const b = RACK_BAYS[i];
+      ctx.fillStyle = 'rgba(189, 195, 199, 0.55)';
+      roundRectPath(ctx, b.x, b.y, b.w, 11, 4);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < rackItems.length; i++) {
+      const it = rackItems[i];
+      drawLuggageSprite(it.kind, it.x, it.y - 6, it.wobble, it.color, it.popScale, false);
+    }
+
+    ctx.restore();
+  }
+
+  function drawLuggageSprite(kind, x, y, rot, color, scale, onFloorOpen) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+
+    if (kind === 'water' || kind === 'water_bag') {
+      ctx.fillStyle = '#dff9fb';
+      ctx.strokeStyle = '#22a6b3';
+      ctx.lineWidth = 2;
+      roundRectPath(ctx, -14, -12, 28, 22, 5);
+      ctx.fill();
+      ctx.stroke();
+      if (kind === 'water') {
+        ctx.fillStyle = '#48dbfb';
+        roundRectPath(ctx, -5, -21, 10, 14, 3);
+        ctx.fill();
+        ctx.fillStyle = '#0984e3';
+        ctx.fillRect(-3, -24, 6, 4);
+      }
+    } else if (kind === 'bottle') {
+      ctx.fillStyle = 'rgba(116, 185, 255, 0.88)';
+      ctx.strokeStyle = '#0984e3';
+      ctx.lineWidth = 1.6;
+      roundRectPath(ctx, -9, -5, 18, 10, 4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (kind === 'umbrella') {
+      ctx.strokeStyle = '#576574';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-18, 0);
+      ctx.lineTo(18, 0);
+      ctx.arc(18, 4, 4, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(-17, 0);
+      ctx.lineTo(11, -5);
+      ctx.lineTo(11, 5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kind === 'open_umbrella') {
+      ctx.strokeStyle = '#576574';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -4);
+      ctx.lineTo(0, 18);
+      ctx.arc(4, 18, 4.5, Math.PI, 0, true);
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 2, 28, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, -26); ctx.lineTo(-14, 2);
+      ctx.moveTo(0, -26); ctx.lineTo(14, 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      ctx.beginPath();
+      ctx.arc(-11, -11, 3, 0, Math.PI * 2);
+      ctx.arc(10, -12, 3, 0, Math.PI * 2);
+      ctx.arc(0, -16, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'box' || kind === 'open_box') {
+      ctx.fillStyle = '#d9a773';
+      ctx.strokeStyle = '#9c6644';
+      ctx.lineWidth = 2;
+      roundRectPath(ctx, -16, -12, 32, 22, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ff9f1a';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (kind === 'open_box' || onFloorOpen) {
+        ctx.fillStyle = '#c68b59';
+        ctx.fillRect(-21, -15, 10, 6);
+        ctx.fillRect(11, -15, 10, 6);
+      }
+    } else if (kind === 'orange') {
+      ctx.fillStyle = '#ff9f1a';
+      ctx.beginPath();
+      ctx.arc(0, 0, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2ed573';
+      ctx.beginPath();
+      ctx.arc(1, -6, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = color;
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 2;
+      roundRectPath(ctx, -16, -11, 32, 21, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ffeaa7';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, -11, 6, Math.PI, 0);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // Draws passenger head/face (used both on carriage bodies AND in the BIG top collection strip!)
+  function drawFaceExpression(c, x, y, r, opts) {
+    const {
+      skinColor,
+      hairColor,
+      hairStyle = 0,
+      hatColor = null,
+      glasses = false,
+      surprised = false,
+      exprKind = 0
+    } = opts;
+
+    // Back hair elements (pigtails / bob / bun)
+    c.fillStyle = hairColor;
+    if (hairStyle === 2) {
+      // Twin pigtails
+      c.beginPath();
+      c.arc(x - r * 1.02, y - r * 0.1, r * 0.36, 0, Math.PI * 2);
+      c.arc(x + r * 1.02, y - r * 0.1, r * 0.36, 0, Math.PI * 2);
+      c.fill();
+    } else if (hairStyle === 1) {
+      // Bob side hair
+      roundRectPath(c, x - r * 1.06, y - r * 0.4, r * 2.12, r * 1.25, r * 0.5);
+      c.fill();
+    } else if (hairStyle === 4) {
+      // Top bun
+      c.beginPath();
+      c.arc(x, y - r * 1.08, r * 0.42, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // Face circle
+    c.fillStyle = skinColor;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = 'rgba(0,0,0,0.25)';
+    c.lineWidth = Math.max(1.6, r * 0.09);
+    c.stroke();
+
+    // Top hair / bangs or cap
+    if (hatColor) {
+      c.fillStyle = hatColor;
+      c.beginPath();
+      c.arc(x, y - r * 0.22, r * 1.02, Math.PI, 0);
+      c.closePath();
+      c.fill();
+      c.beginPath();
+      c.ellipse(x, y - r * 0.22, r * 1.18, r * 0.22, 0, 0, Math.PI * 2);
+      c.fill();
+    } else if (hairStyle === 3) {
+      // Fluffy curly hair puffs
+      c.fillStyle = hairColor;
+      for (let k = -2; k <= 2; k++) {
+        c.beginPath();
+        c.arc(x + k * r * 0.36, y - r * 0.78 + Math.abs(k) * r * 0.09, r * 0.36, 0, Math.PI * 2);
+        c.fill();
+      }
+    } else {
+      c.fillStyle = hairColor;
+      c.beginPath();
+      c.arc(x, y - r * 0.14, r * 0.99, Math.PI * 1.04, Math.PI * 1.96);
+      c.fill();
+    }
+
+    // Rosy cheeks
+    c.fillStyle = 'rgba(255, 107, 129, 0.48)';
+    c.beginPath();
+    c.arc(x - r * 0.54, y + r * 0.2, r * 0.21, 0, Math.PI * 2);
+    c.arc(x + r * 0.54, y + r * 0.2, r * 0.21, 0, Math.PI * 2);
+    c.fill();
+
+    if (surprised) {
+      // Big unmistakable comical shocked faces!
+      if (exprKind % 3 === 1) {
+        // > < squeezed eyes + wide wavy mouth
+        c.strokeStyle = '#2f3542';
+        c.lineWidth = Math.max(2, r * 0.13);
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(x - r * 0.52, y - r * 0.22); c.lineTo(x - r * 0.22, y - r * 0.06); c.lineTo(x - r * 0.52, y + r * 0.08);
+        c.moveTo(x + r * 0.52, y - r * 0.22); c.lineTo(x + r * 0.22, y - r * 0.06); c.lineTo(x + r * 0.52, y + r * 0.08);
+        c.stroke();
+      } else {
+        // Huge popping white eyes with tiny shocked pupils
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#2f3542';
+        c.lineWidth = Math.max(1.4, r * 0.08);
+        c.beginPath();
+        c.arc(x - r * 0.35, y - r * 0.08, r * 0.29, 0, Math.PI * 2);
+        c.arc(x + r * 0.35, y - r * 0.08, r * 0.29, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        c.fillStyle = '#2f3542';
+        c.beginPath();
+        c.arc(x - r * 0.35, y - r * 0.08, r * 0.11, 0, Math.PI * 2);
+        c.arc(x + r * 0.35, y - r * 0.08, r * 0.11, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      // High raised shocked eyebrows
+      c.strokeStyle = '#2f3542';
+      c.lineWidth = Math.max(1.6, r * 0.09);
+      c.beginPath();
+      c.arc(x - r * 0.35, y - r * 0.28, r * 0.22, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+      c.beginPath();
+      c.arc(x + r * 0.35, y - r * 0.28, r * 0.22, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+
+      // Big open O-mouth!
+      c.fillStyle = '#ff4757';
+      c.strokeStyle = '#901a22';
+      c.lineWidth = Math.max(1.3, r * 0.07);
+      c.beginPath();
+      c.ellipse(x, y + r * 0.4, r * 0.25, r * 0.31, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+    } else {
+      // Stubborn calm neutral eyes
+      c.fillStyle = '#2f3542';
+      c.beginPath();
+      c.arc(x - r * 0.33, y - r * 0.06, r * 0.11, 0, Math.PI * 2);
+      c.arc(x + r * 0.33, y - r * 0.06, r * 0.11, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#2f3542';
+      c.lineWidth = Math.max(1.6, r * 0.09);
+      c.beginPath();
+      c.moveTo(x - r * 0.2, y + r * 0.34);
+      c.lineTo(x + r * 0.2, y + r * 0.34);
+      c.stroke();
+    }
+
+    if (glasses) {
+      c.strokeStyle = '#2f3640';
+      c.lineWidth = Math.max(1.6, r * 0.09);
+      const tiltG = surprised ? 0.2 : 0;
+      c.save();
+      c.translate(x, y - r * 0.08);
+      c.rotate(tiltG);
+      c.strokeRect(-r * 0.65, -r * 0.22, r * 0.5, r * 0.38);
+      c.strokeRect(r * 0.15, -r * 0.22, r * 0.5, r * 0.38);
+      c.beginPath();
+      c.moveTo(-r * 0.15, 0);
+      c.lineTo(r * 0.15, 0);
+      c.stroke();
+      c.restore();
+    }
+  }
+
+  function drawPassenger(p) {
+    ctx.save();
+    ctx.translate(p.x + trainRockX, p.y + trainRockY);
+
+    // Dense floor shadow (hides floor gaps for thick packed feel)
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, p.radius * 1.04, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pivot at ankles for juicy domino leans
+    ctx.rotate(p.tilt);
+    ctx.scale(p.heightScale, p.heightScale);
+
+    const surprised = p.surprisedTimer > 0;
+    const bw = p.bodyWidth || 46;
+    const halfW = bw * 0.5;
+
+    // --- Back / Side Oversized Props ---
+    if (p.type === 'backpack') {
+      // Huge Mountaineering Backpack bulging behind & sideways
+      ctx.fillStyle = '#20bf6b';
+      ctx.strokeStyle = '#0b5e31';
+      ctx.lineWidth = 2.6;
+      roundRectPath(ctx, -halfW - 18, -74, 32, 54, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f7b731';
+      roundRectPath(ctx, -halfW - 16, -86, 28, 16, 7);
+      ctx.fill();
+      ctx.stroke();
+      // Rolled sleeping mat on top
+      ctx.fillStyle = '#eb3b5a';
+      roundRectPath(ctx, -halfW - 14, -95, 24, 10, 5);
+      ctx.fill();
+    } else if (p.type === 'cello') {
+      // Tall glossy Cello Instrument Case
+      ctx.fillStyle = '#e67e22';
+      ctx.strokeStyle = '#783f04';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.ellipse(halfW + 4, -62, 18, 25, 0.08, 0, Math.PI * 2);
+      ctx.ellipse(halfW + 5, -28, 22, 27, 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(halfW, -108, 10, 28);
+      ctx.strokeRect(halfW, -108, 10, 28);
+    } else if (p.type === 'tuba') {
+      // Gleaming Golden Tuba Horn!
+      ctx.fillStyle = '#f1c40f';
+      ctx.strokeStyle = '#b7950b';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.ellipse(halfW + 4, -46, 18, 26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Giant flared horn bell overhead
+      ctx.beginPath();
+      ctx.moveTo(halfW - 4, -64);
+      ctx.lineTo(halfW - 18, -98);
+      ctx.lineTo(halfW + 24, -98);
+      ctx.lineTo(halfW + 10, -64);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Shoes & Legs
+    ctx.fillStyle = '#2f3640';
+    roundRectPath(ctx, -14, -14, 10, 15, 3);
+    ctx.fill();
+    roundRectPath(ctx, 4, -14, 10, 15, 3);
+    ctx.fill();
+
+    // Plump Coat / Torso (fills horizontal space so passengers pack shoulder-to-shoulder!)
+    ctx.fillStyle = p.coatColor;
+    ctx.strokeStyle = 'rgba(0,0,0,0.26)';
+    ctx.lineWidth = 2.2;
+    roundRectPath(ctx, -halfW, -58, bw, 46, 15);
+    ctx.fill();
+    ctx.stroke();
+
+    // Collar / Scarf accent for extra visual variety
+    if (p.uid % 3 === 0) {
+      ctx.fillStyle = p.subColor;
+      roundRectPath(ctx, -13, -60, 26, 9, 4);
+      ctx.fill();
+    }
+
+    // Arms
+    ctx.strokeStyle = p.coatColor;
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (surprised) {
+      ctx.moveTo(-halfW + 3, -46); ctx.lineTo(-halfW - 13, -68);
+      ctx.moveTo(halfW - 3, -46);  ctx.lineTo(halfW + 13, -68);
+    } else {
+      ctx.moveTo(-halfW + 3, -46); ctx.lineTo(-halfW - 4, -24);
+      ctx.moveTo(halfW - 3, -46);  ctx.lineTo(halfW + 4, -24);
+    }
+    ctx.stroke();
+
+    // Head & Distinct Hair/Hat/Glasses
+    drawFaceExpression(ctx, 0, -74, 18.5, {
+      skinColor: p.skinColor,
+      hairColor: p.hairColor,
+      hairStyle: p.hairStyle,
+      hatColor: p.hatColor,
+      glasses: p.glasses,
+      surprised,
+      exprKind: p.exprKind
+    });
+
+    // --- Front / Held Character Props ---
+    if (p.type === 'umbrella') {
+      // Passenger holding a bright umbrella (flares open comically when jostled!)
+      ctx.save();
+      ctx.translate(halfW + 3, -34);
+      ctx.rotate(surprised ? 0.38 : 0.08);
+      ctx.strokeStyle = '#576574';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -34);
+      ctx.lineTo(0, 26);
+      ctx.arc(-4, -34, 4.5, 0, Math.PI, true);
+      ctx.stroke();
+
+      if (p.umbrellaPop > 0.2) {
+        // Partially popped canopy!
+        ctx.fillStyle = p.subColor;
+        ctx.beginPath();
+        ctx.arc(0, -14, 22, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillStyle = p.subColor;
+        ctx.beginPath();
+        ctx.moveTo(-6, -22);
+        ctx.lineTo(6, -22);
+        ctx.lineTo(2, 24);
+        ctx.lineTo(-2, 24);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (p.type === 'stroller') {
+      // Pastel Baby Stroller with Plush Bear right in front!
+      ctx.fillStyle = '#ff9ff3';
+      ctx.strokeStyle = '#c44569';
+      ctx.lineWidth = 2.5;
+      roundRectPath(ctx, 10, -36, 35, 25, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(30, -36, 15, -Math.PI * 0.5, 0.2);
+      ctx.fill();
+      ctx.stroke();
+      // Cute Teddy Bear Passenger
+      ctx.fillStyle = '#cd853f';
+      ctx.beginPath();
+      ctx.arc(20, -40, 8.5, 0, Math.PI * 2);
+      ctx.arc(14, -46, 3.6, 0, Math.PI * 2);
+      ctx.arc(26, -46, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2f3542';
+      ctx.beginPath();
+      ctx.arc(9, -6, 6.5, 0, Math.PI * 2);
+      ctx.arc(37, -6, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.type === 'shopper') {
+      // Kraft Grocery Bag with green leeks & baguette sticking out!
+      ctx.fillStyle = '#e5c07b';
+      ctx.strokeStyle = '#9c6644';
+      ctx.lineWidth = 2;
+      roundRectPath(ctx, -halfW - 14, -42, 24, 28, 4);
+      ctx.fill();
+      ctx.stroke();
+      // Green leeks & baguette
+      ctx.strokeStyle = '#2ed573';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(-halfW - 6, -42); ctx.lineTo(-halfW - 11, -60);
+      ctx.moveTo(-halfW - 3, -42); ctx.lineTo(-halfW - 2, -62);
+      ctx.stroke();
+      ctx.fillStyle = '#e67e22';
+      roundRectPath(ctx, -halfW + 1, -56, 7, 16, 3);
+      ctx.fill();
+    } else if (p.type === 'kid') {
+      // Cute little school/outing shoulder bag across chest
+      ctx.strokeStyle = '#fed330';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-12, -52);
+      ctx.lineTo(13, -24);
+      ctx.stroke();
+      ctx.fillStyle = '#ff6b81';
+      roundRectPath(ctx, 6, -30, 14, 12, 4);
+      ctx.fill();
+    } else if (p.type === 'balloon') {
+      ctx.strokeStyle = '#dfe4ea';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(18, -34); ctx.lineTo(26, -112);
+      ctx.moveTo(18, -34); ctx.lineTo(8, -118);
+      ctx.stroke();
+      ctx.fillStyle = '#ff6b81';
+      ctx.beginPath(); ctx.arc(26, -116, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#54a0ff';
+      ctx.beginPath(); ctx.arc(8, -122, 12, 0, Math.PI * 2); ctx.fill();
+    } else if (p.type === 'plushbear') {
+      // Hugging a jumbo teddy bear almost as big as themselves!
+      ctx.fillStyle = '#d38b4c';
+      ctx.strokeStyle = '#7c4a1d';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(-14, -36, 16, 20, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-15, -58, 13, 0, Math.PI * 2);
+      ctx.arc(-24, -67, 5, 0, Math.PI * 2);
+      ctx.arc(-6, -67, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (p.type === 'giftstack') {
+      // Tower of 3 ribboned gift boxes!
+      const gCols = ['#ff6b81', '#54a0ff', '#feca57'];
+      for (let g = 0; g < 3; g++) {
+        ctx.fillStyle = gCols[g];
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        roundRectPath(ctx, -14 + g * 1.5, -48 - g * 18, 26 - g * 3, 17, 3);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    if (surprised) {
+      ctx.fillStyle = '#48dbfb';
+      ctx.beginPath();
+      ctx.arc(-24, -90, 3.8, 0, Math.PI * 2);
+      ctx.arc(25, -88, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x + trainRockX, player.y + trainRockY);
+
+    // Clear glowing ring under boots so 5yo never loses sight of their kid in a 50-person crush
+    const ringPulse = 1 + Math.sin(globalTime * 5.5) * 0.09;
+    ctx.strokeStyle = player.slipGlow > 0.45 ? 'rgba(72, 219, 251, 0.92)' : 'rgba(255, 56, 56, 0.85)';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 29 * ringPulse, 13 * ringPulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.24)';
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 22, 9.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const jumpY = exitCelebration > 0 ? -Math.abs(Math.sin(exitCelebration * 12)) * 22 : 0;
+    const slipTilt = player.slipTimer > 0 ? Math.sin(globalTime * 22) * 0.22 : (player.vx * 0.0006);
+    ctx.translate(0, jumpY);
+    ctx.rotate(slipTilt);
+
+    // Bright Yellow Rainboots
+    const stepL = Math.sin(player.walkCycle) * 5;
+    const stepR = -stepL;
+    ctx.fillStyle = '#ffd32a';
+    ctx.strokeStyle = '#e1b12c';
+    ctx.lineWidth = 2;
+    roundRectPath(ctx, -13, -11 + stepL, 10, 13, 4);
+    ctx.fill(); ctx.stroke();
+    roundRectPath(ctx, 3, -11 + stepR, 10, 13, 4);
+    ctx.fill(); ctx.stroke();
+
+    // Sky-Blue Overalls
+    ctx.fillStyle = '#1e90ff';
+    ctx.strokeStyle = '#0652dd';
+    ctx.lineWidth = 2.2;
+    roundRectPath(ctx, -17, -41, 34, 31, 11);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pushing Arms
+    ctx.strokeStyle = '#ffd32a';
+    ctx.lineWidth = 8.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (exitCelebration > 0 || player.slipTimer > 0) {
+      ctx.moveTo(-15, -33); ctx.lineTo(-28, -51);
+      ctx.moveTo(15, -33);  ctx.lineTo(28, -51);
+    } else if (player.pushStrain > 0.2) {
+      ctx.moveTo(-15, -33); ctx.lineTo(-25, -40);
+      ctx.moveTo(15, -33);  ctx.lineTo(25, -40);
+    } else {
+      ctx.moveTo(-15, -33); ctx.lineTo(-20, -18);
+      ctx.moveTo(15, -33);  ctx.lineTo(20, -18);
+    }
+    ctx.stroke();
+
+    // Kid's Face
+    ctx.fillStyle = '#ffe0bd';
+    ctx.beginPath();
+    ctx.arc(0, -51, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 71, 87, 0.5)';
+    ctx.beginPath();
+    ctx.arc(-9, -48, 3.8, 0, Math.PI * 2);
+    ctx.arc(9, -48, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#2f3542';
+    if (player.blinkTimer < 0) {
+      ctx.strokeStyle = '#2f3542';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-8, -51); ctx.lineTo(-3, -51);
+      ctx.moveTo(3, -51);  ctx.lineTo(8, -51);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(-5.5, -51, 2.6, 0, Math.PI * 2);
+      ctx.arc(5.5, -51, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#c0392b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (player.pushStrain > 0.3) {
+      ctx.moveTo(-4, -44);
+      ctx.quadraticCurveTo(0, -47, 4, -44);
+    } else {
+      ctx.arc(0, -46, 4.5, 0.15, Math.PI - 0.15);
+    }
+    ctx.stroke();
+
+    // SIGNATURE BIG BRIGHT RED HAT! (大きな赤い帽子)
+    ctx.fillStyle = '#ff2e2e';
+    ctx.strokeStyle = '#9e1111';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(player.facingX * 3, -58, 28, 8.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -59, 22.5, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.48)';
+    ctx.beginPath();
+    ctx.ellipse(-9, -71, 6.5, 3.2, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd32a';
+    drawStar(ctx, 3, -68, 6.6, 5);
+
+    ctx.restore();
+
+    // Elastic drag line or gentle wordless finger guide before first touch
+    if (pointer.active && exitCelebration <= 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 56, 56, 0.6)';
+      ctx.lineWidth = 4.5;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(player.x + trainRockX, player.y - 22 + trainRockY);
+      ctx.lineTo(pointer.x, pointer.y);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 56, 56, 0.35)';
+      ctx.beginPath();
+      ctx.arc(pointer.x, pointer.y, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (!hasTouchedYet) {
+      const demoT = (globalTime * 0.7) % 1;
+      const goalDoor = DOORS.find(d => d.isGoal) || DOORS[1];
+      const hx = lerp(player.x, goalDoor.cx, demoT * 0.55);
+      const hy = lerp(player.y - 12, 465, demoT * 0.55);
+      ctx.save();
+      ctx.globalAlpha = Math.sin(demoT * Math.PI);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#2f3542';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      roundRectPath(ctx, hx - 5, hy - 26, 10, 16, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawForegroundCeilingElements() {
+    ctx.save();
+    ctx.translate(trainRockX, trainRockY);
+
+    ctx.strokeStyle = '#95a5a6';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(36, 98); ctx.lineTo(VW - 36, 98);
+    ctx.moveTo(36, 110); ctx.lineTo(VW - 36, 110);
+    ctx.stroke();
+
+    // 10 Swaying Hanging Posters
+    for (let i = 0; i < CEILING_ADS.length; i++) {
+      const ad = CEILING_ADS[i];
+      ctx.save();
+      ctx.translate(ad.x, ad.y);
+      ctx.rotate(ad.angle);
+      ctx.fillStyle = '#7f8fa6';
+      ctx.fillRect(-ad.w * 0.5, 0, ad.w, 4);
+      ctx.fillStyle = ad.bg;
+      ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+      ctx.lineWidth = 1.6;
+      roundRectPath(ctx, -ad.w * 0.5, 4, ad.w, ad.h, 4);
+      ctx.fill();
+      ctx.stroke();
+      drawAdMotif(ad.motif, 0, 4 + ad.h * 0.5, 0.88);
+      ctx.restore();
+    }
+
+    // 24 Swaying Hanging Straps
+    for (let i = 0; i < STRAPS.length; i++) {
+      const st = STRAPS[i];
+      ctx.save();
+      ctx.translate(st.anchorX, st.anchorY);
+      ctx.rotate(st.angle);
+      ctx.strokeStyle = '#7f8fa6';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, st.len - 13);
+      ctx.stroke();
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.arc(0, st.len, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawTopCollectionRibbon() {
+    // Bright cheerful collection banner across the top edge (Height 82px)
+    // Displays BIG 48px-diameter Surprised Faces lining up clearly one by one!
+    const ribGrad = ctx.createLinearGradient(0, 0, 0, TOP_BAR_H);
+    ribGrad.addColorStop(0, '#fff9db');
+    ribGrad.addColorStop(1, '#ffe066');
+    ctx.fillStyle = ribGrad;
+    ctx.fillRect(0, 0, VW, TOP_BAR_H);
+    ctx.fillStyle = '#f08c00';
+    ctx.fillRect(0, TOP_BAR_H - 3, VW, 3);
+
+    // Subtle large circular frames showing where each big face lines up one by one
+    const visibleStart = Math.max(0, collectedFaces.length - MAX_VISIBLE_BIG_FACES);
+    const visibleCount = collectedFaces.length - visibleStart;
+
+    for (let slot = 0; slot < MAX_VISIBLE_BIG_FACES; slot++) {
+      const sx = getFaceSlotX(slot);
+      ctx.fillStyle = slot < visibleCount ? '#ffffff' : 'rgba(255, 255, 255, 0.45)';
+      ctx.strokeStyle = slot < visibleCount ? '#f59f00' : 'rgba(240, 140, 0, 0.28)';
+      ctx.lineWidth = slot < visibleCount ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(sx, FACE_SLOT_Y, 25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Draw BIG Expressive Surprised Faces one by one in their gleaming medallion slots!
+    for (let k = visibleStart; k < collectedFaces.length; k++) {
+      const slot = k - visibleStart;
+      const fx = getFaceSlotX(slot);
+      const fc = collectedFaces[k];
+      const sc = 1 + fc.pop * 0.45;
+
+      ctx.save();
+      ctx.translate(fx, FACE_SLOT_Y);
+      ctx.scale(sc, sc);
+      drawFaceExpression(ctx, 0, 2, 20.5, {
+        skinColor: fc.skinColor,
+        hairColor: fc.hairColor,
+        hairStyle: fc.hairStyle,
+        hatColor: fc.hatColor,
+        glasses: fc.glasses,
+        surprised: true,
+        exprKind: fc.exprKind
+      });
+
+      // Tiny corner prop pip so kids recognize special passengers they tilted!
+      if (fc.pType && fc.pType !== 'normal') {
+        const pipColors = {
+          backpack: '#20bf6b',
+          stroller: '#ff9ff3',
+          cello: '#e67e22',
+          umbrella: fc.subColor || '#1e90ff',
+          kid: '#fed330',
+          shopper: '#2ed573',
+          balloon: '#54a0ff',
+          plushbear: '#d38b4c',
+          tuba: '#f1c40f',
+          giftstack: '#ff6b81'
+        };
+        if (pipColors[fc.pType]) {
+          ctx.fillStyle = pipColors[fc.pType];
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(17, 16, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Right-side Compact Progress Cluster:
+    // Upper row: 4 Unlockable Wacky Passenger Medallions (x: 898..1006, y: 24)
+    // Lower row: 4-Stage Visual Mini Railway Line (x: 894..1116, y: 60) — zero text!
+    for (let i = 0; i < UNLOCKS.length; i++) {
+      const u = UNLOCKS[i];
+      const bx = 910 + i * 48;
+      const by = 24;
+      const prog = clamp(collectedFaces.length / u.need, 0, 1);
+      const pop = 1 + u.popAnim * 0.45;
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(pop, pop);
+
+      ctx.fillStyle = u.unlocked ? u.color : 'rgba(0,0,0,0.12)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = u.unlocked ? '#ffffff' : u.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, -Math.PI * 0.5, -Math.PI * 0.5 + prog * Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = u.unlocked ? '#ffffff' : 'rgba(255,255,255,0.75)';
+      if (u.type === 'balloon') {
+        ctx.beginPath();
+        ctx.arc(-3, -2, 5, 0, Math.PI * 2);
+        ctx.arc(4, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (u.type === 'plushbear') {
+        ctx.beginPath();
+        ctx.arc(0, 1, 6.5, 0, Math.PI * 2);
+        ctx.arc(-5, -4, 3, 0, Math.PI * 2);
+        ctx.arc(5, -4, 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (u.type === 'tuba') {
+        ctx.beginPath();
+        ctx.moveTo(-6, -6); ctx.lineTo(6, -6); ctx.lineTo(2, 6); ctx.lineTo(-2, 6);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillRect(-6, -1, 12, 7);
+        ctx.fillRect(-4, -7, 8, 5);
+      }
+      ctx.restore();
+    }
+
+    // 4-Stage Visual Mini Railway Line (y: 62)
+    const rx0 = 904;
+    const rx1 = 1112;
+    ctx.strokeStyle = '#d99b26';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(rx0, 62);
+    ctx.lineTo(rx1, 62);
+    ctx.stroke();
+
+    const stColors = ['#74b9ff', '#2ed573', '#ff7f50', '#a55eea'];
+    for (let s = 0; s < 4; s++) {
+      const sx = lerp(rx0, rx1, s / 3);
+      ctx.fillStyle = s === currentStageIdx ? stColors[s] : '#ffffff';
+      ctx.strokeStyle = '#d99b26';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sx, 62, s === currentStageIdx ? 8.5 : 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    const segProg = clamp(stageTimer / STAGE_DURATION, 0, 1);
+    const trainIconX = clamp(lerp(rx0, rx1, (currentStageIdx + segProg * 0.95) / 3), rx0, rx1);
+    ctx.fillStyle = '#ff2e2e';
+    roundRectPath(ctx, trainIconX - 11, 43, 22, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(trainIconX - 7, 46, 6, 5);
+    ctx.fillRect(trainIconX + 1, 46, 6, 5);
+
+    // Vector Sound Mute Button (x: 1166, y: 41)
+    ctx.save();
+    ctx.translate(1166, 41);
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.strokeStyle = '#e67e22';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#2f3542';
+    ctx.beginPath();
+    ctx.moveTo(-9, -4);
+    ctx.lineTo(-4, -4);
+    ctx.lineTo(3, -10);
+    ctx.lineTo(3, 10);
+    ctx.lineTo(-4, 4);
+    ctx.lineTo(-9, 4);
+    ctx.closePath();
+    ctx.fill();
+
+    if (Sound.muted) {
+      ctx.strokeStyle = '#ff4757';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(6, -6); ctx.lineTo(14, 6);
+      ctx.moveTo(14, -6); ctx.lineTo(6, 6);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#2f3542';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(4, 0, 6, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(4, 0, 11, -0.7, 0.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Big Flying Surprised Faces arcing up into their slot!
+    for (let i = 0; i < flyingFaces.length; i++) {
+      const ff = flyingFaces[i];
+      const fx = lerp(ff.x, ff.tx, ff.t);
+      const fy = lerp(ff.y, ff.ty, ff.t) - Math.sin(ff.t * Math.PI) * 105;
+      const sc = lerp(1.25, 1.0, ff.t);
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.scale(sc, sc);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#f59f00';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      drawFaceExpression(ctx, 0, 2, 20, {
+        skinColor: ff.skinColor,
+        hairColor: ff.hairColor,
+        hairStyle: ff.hairStyle,
+        hatColor: ff.hatColor,
+        glasses: ff.glasses,
+        surprised: true,
+        exprKind: ff.exprKind
+      });
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    ctx.clearRect(0, 0, cw, ch);
+
+    ctx.fillStyle = '#2c3446';
+    ctx.fillRect(0, 0, cw, ch);
+
+    ctx.save();
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. Carriage Wall, Windows, Doors, Floor, Water Puddles & Overhead Racks
+    drawCarriageBackground();
+
+    // 2. Departing Walkers at Stations
+    for (let i = 0; i < departingWalkers.length; i++) {
+      const w = departingWalkers[i];
+      ctx.save();
+      ctx.globalAlpha = clamp(w.alpha, 0, 1);
+      ctx.fillStyle = w.coatColor;
+      roundRectPath(ctx, w.x - 16 + trainRockX, w.y - 46 + trainRockY, 32, 38, 11);
+      ctx.fill();
+      ctx.fillStyle = w.hairColor;
+      ctx.beginPath();
+      ctx.arc(w.x + trainRockX, w.y - 58 + trainRockY, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 3. Depth-sorted Floor Entities (Fallen Luggage + Packed Diverse Crowd + Red-Hat Kid)
+    const drawList = [];
+    for (let i = 0; i < floorItems.length; i++) {
+      drawList.push({ sortY: floorItems[i].y - 8, kind: 'item', obj: floorItems[i] });
+    }
+    for (let i = 0; i < passengers.length; i++) {
+      drawList.push({ sortY: passengers[i].y, kind: 'passenger', obj: passengers[i] });
+    }
+    drawList.push({ sortY: player.y + 3, kind: 'player', obj: player });
+
+    drawList.sort((a, b) => a.sortY - b.sortY);
+
+    for (let i = 0; i < drawList.length; i++) {
+      const entry = drawList[i];
+      if (entry.kind === 'item') {
+        const it = entry.obj;
+        const sc = it.openAnim !== undefined ? it.openAnim : 1;
+        drawLuggageSprite(it.kind, it.x + trainRockX, it.y + trainRockY, it.rot, it.color, sc, true);
+      } else if (entry.kind === 'passenger') {
+        drawPassenger(entry.obj);
+      } else {
+        drawPlayer();
+      }
+    }
+
+    // 4. Falling Rack Luggage
+    for (let i = 0; i < fallingItems.length; i++) {
+      const f = fallingItems[i];
+      drawLuggageSprite(f.kind, f.x + trainRockX, f.y + trainRockY, f.rot, f.color, 1.08, false);
+    }
+
+    // 5. Particles
+    for (let i = 0; i < particles.length; i++) {
+      const pt = particles[i];
+      ctx.save();
+      ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
+      ctx.fillStyle = pt.color;
+      if (pt.shape === 'star') {
+        drawStar(ctx, pt.x + trainRockX, pt.y + trainRockY, pt.size, 5);
+      } else {
+        ctx.beginPath();
+        ctx.arc(pt.x + trainRockX, pt.y + trainRockY, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 6. Swaying Ceiling Posters & 24 Hanging Straps
+    drawForegroundCeilingElements();
+
+    // 7. Top Bright Collection Ribbon with BIG Surprised Faces lining up 1 by 1
+    drawTopCollectionRibbon();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Main Loop (Lower-bound & upper-bound clamped dt)
+  // =========================================================================
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
