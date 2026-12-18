@@ -1,0 +1,2977 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>c28：じぶん の ゆび を じゃま する て</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fff8eb;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  // Slim bright top & bottom strips (zero text / zero numbers!)
+  const TOP_BAR_H = 56;
+  const BOT_BAR_H = 62;
+
+  function resize() {
+    W = Math.max(360, window.innerWidth);
+    H = Math.max(320, window.innerHeight);
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    buildSceneLayout();
+  }
+  window.addEventListener('resize', resize);
+
+  // =========================================================================
+  // Deterministic PRNG helper for stable decorative placement
+  // =========================================================================
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // =========================================================================
+  // Gentle Procedural WebAudio Synthesizer (No external files)
+  // =========================================================================
+  const Sound = (() => {
+    let actx = null;
+    let muted = false;
+
+    function ensure() {
+      if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) actx = new AC();
+      }
+      if (actx && actx.state === 'suspended') {
+        actx.resume().catch(() => {});
+      }
+    }
+
+    function volScale(v) {
+      if (muted || !actx || actx.state !== 'running') return 0;
+      const idleSec = (performance.now() - state.lastInputTime) / 1000;
+      return idleSec > 15 ? v * 0.25 : v * 0.85;
+    }
+
+    const SCALE = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+
+    function playTone(freq, type, dur, vol, slideTo = null, delay = 0) {
+      const v = volScale(vol);
+      if (v <= 0) return;
+      const t0 = actx.currentTime + delay;
+      const osc = actx.createOscillator();
+      const g = actx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (slideTo) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), t0 + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(v, t0 + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(actx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    return {
+      ensure,
+      isMuted: () => muted,
+      toggleMute: () => { ensure(); muted = !muted; },
+      pressSwitch(step) {
+        const f = SCALE[step % SCALE.length];
+        playTone(f, 'sine', 0.24, 0.2, f * 1.03);
+        playTone(f * 1.5, 'triangle', 0.17, 0.1, null, 0.035);
+      },
+      starArrive() {
+        playTone(1046.5, 'sine', 0.13, 0.1, 1318.5);
+      },
+      handPeek() {
+        playTone(250, 'sine', 0.13, 0.08, 430);
+      },
+      handBoop() {
+        playTone(340, 'triangle', 0.11, 0.09, 200);
+      },
+      shoveSqueak() {
+        const b = 410 + Math.random() * 140;
+        playTone(b, 'sine', 0.1, 0.09, b * 1.32);
+      },
+      flingHand() {
+        playTone(300, 'triangle', 0.22, 0.14, 760);
+        playTone(560, 'sine', 0.16, 0.1, 980, 0.05);
+      },
+      escapeHop() {
+        const f = 620 + Math.random() * 180;
+        playTone(f, 'sine', 0.09, 0.07, f * 1.4);
+      },
+      stageAdvance() {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+          playTone(f, 'triangle', 0.25, 0.13, null, i * 0.065);
+        });
+      },
+      propTap() {
+        playTone(700 + Math.random() * 200, 'sine', 0.1, 0.08, 920);
+      }
+    };
+  })();
+
+  // =========================================================================
+  // 5 Rich Stages (朝のおへや -> 昼のひろば -> 夕方のこうじょう -> 夜のほしぞら -> にじのパーティー)
+  // Rapid stage progression: advances every 4 pressed switches OR 14s auto-timer!
+  // =========================================================================
+  const STAGES = [
+    {
+      id: 'morning', // 朝の部屋
+      wallTop: '#fff3d6',
+      wallBot: '#ffe4b8',
+      floorTop: '#e8b982',
+      floorBot: '#d6a067',
+      trimCol: '#fffaf0',
+      handPool: [0, 1],
+      switchTheme: 'toy'
+    },
+    {
+      id: 'park', // 昼の広場
+      wallTop: '#87dcff',
+      wallBot: '#c9f2ff',
+      floorTop: '#8ee069',
+      floorBot: '#6bc748',
+      trimCol: '#5bb33a',
+      handPool: [2, 3],
+      switchTheme: 'park'
+    },
+    {
+      id: 'factory', // 夕方の工場
+      wallTop: '#ff9a5a',
+      wallBot: '#ffd08a',
+      floorTop: '#9e8b7b',
+      floorBot: '#7d6b5d',
+      trimCol: '#d97236',
+      handPool: [4, 5],
+      switchTheme: 'factory'
+    },
+    {
+      id: 'night', // 夜の星空
+      wallTop: '#192256',
+      wallBot: '#353e85',
+      floorTop: '#2b3268',
+      floorBot: '#1f2552',
+      trimCol: '#4c57a3',
+      handPool: [6, 7],
+      switchTheme: 'night'
+    },
+    {
+      id: 'rainbow', // にじのステージ
+      wallTop: '#ffcbf2',
+      wallBot: '#fff3bf',
+      floorTop: '#dec9ff',
+      floorBot: '#c8b6ff',
+      trimCol: '#ff9ebb',
+      handPool: [0, 1, 2, 3, 4, 5, 6, 7],
+      switchTheme: 'party'
+    }
+  ];
+
+  const PRESSES_PER_STAGE = 4; // 4 presses advances stage quickly! (12 presses = all 4 main stages!)
+  const IDLE_STAGE_SECONDS = 14; // Even untouched or gentle play advances stages smoothly
+
+  // =========================================================================
+  // 8 Comical Glove Types (コンパクトで可愛い手袋・ステージごとに主役がはっきり交代)
+  // =========================================================================
+  const HAND_TYPES = [
+    {
+      id: 0,
+      gloveCol: '#ffffff',
+      outline: '#475569',
+      cuffCol: '#38bdf8',
+      sleeveCol: '#7dd3fc',
+      pattern: 'classic', // 朝1：白いぷっくり手袋
+      role: 'poke'
+    },
+    {
+      id: 1,
+      gloveCol: '#ffe047',
+      outline: '#926c00',
+      cuffCol: '#ff9f1c',
+      sleeveCol: '#fde047',
+      pattern: 'rubber', // 朝2：きいろおそうじゴム手袋
+      role: 'hide'
+    },
+    {
+      id: 2,
+      gloveCol: '#fff5eb',
+      outline: '#9e2a2b',
+      cuffCol: '#ff595e',
+      sleeveCol: '#ff595e',
+      pattern: 'stripe', // 昼1：赤白しましまピエロ手袋
+      role: 'poke'
+    },
+    {
+      id: 3,
+      gloveCol: '#7ae582',
+      outline: '#1b6ca8',
+      cuffCol: '#ffca3a',
+      sleeveCol: '#52b788',
+      pattern: 'polka', // 昼2：みどり水玉バネ手袋
+      role: 'counter'
+    },
+    {
+      id: 4,
+      gloveCol: '#cfd8dc',
+      outline: '#37474f',
+      cuffCol: '#ff9f1c',
+      sleeveCol: '#90a4ae',
+      pattern: 'robot', // 夕方1：ブリキのロボ手袋
+      role: 'hide'
+    },
+    {
+      id: 5,
+      gloveCol: '#ff924c',
+      outline: '#7f3700',
+      cuffCol: '#ffe066',
+      sleeveCol: '#f77f00',
+      pattern: 'work', // 夕方2：オレンジ作業ミトン
+      role: 'counter'
+    },
+    {
+      id: 6,
+      gloveCol: '#e0bbff',
+      outline: '#4a148c',
+      cuffCol: '#ffd166',
+      sleeveCol: '#7b2cbf',
+      pattern: 'magic', // 夜1：ほしぞら手品師手袋
+      role: 'hide'
+    },
+    {
+      id: 7,
+      gloveCol: '#ffc8dd',
+      outline: '#8338ec',
+      cuffCol: '#ffffff',
+      sleeveCol: '#ffafcc',
+      pattern: 'cloud', // 夜2：ふわふわパジャマ雲ミトン
+      role: 'poke'
+    }
+  ];
+
+  // =========================================================================
+  // 14 Glowing Toy Switch Designs (家具や場面に馴染むランプ・おもちゃボタン型)
+  // =========================================================================
+  const SWITCH_DESIGNS = [
+    { shape: 'dome', col: '#ff595e', base: '#e2e8f0', rim: '#94a3b8', icon: 'star' },
+    { shape: 'starPad', col: '#ffca3a', base: '#fff3bf', rim: '#d97706', icon: 'sun' },
+    { shape: 'heartPad', col: '#ff70a6', base: '#ffe3ec', rim: '#be185d', icon: 'heart' },
+    { shape: 'flowerPad', col: '#8ac926', base: '#ecfccb', rim: '#3f6212', icon: 'flower' },
+    { shape: 'square Lamp', col: '#38bdf8', base: '#e0f2fe', rim: '#0369a1', icon: 'bolt' },
+    { shape: 'dome', col: '#ff924c', base: '#ffedd5', rim: '#c2410c', icon: 'note' },
+    { shape: 'hexPad', col: '#a855f7', base: '#f3e8ff', rim: '#6b21a8', icon: 'moon' },
+    { shape: 'starPad', col: '#2ec4b6', base: '#ccfbf1', rim: '#0f766e', icon: 'crown' },
+    { shape: 'roundRect', col: '#f15bb5', base: '#fce7f3', rim: '#9d174d', icon: 'heart' },
+    { shape: 'dome', col: '#facc15', base: '#fef9c3', rim: '#a16207', icon: 'star' },
+    { shape: 'flowerPad', col: '#60a5fa', base: '#dbeafe', rim: '#1d4ed8', icon: 'sun' },
+    { shape: 'hexPad', col: '#fb7185', base: '#ffe4e6', rim: '#be123c', icon: 'crown' },
+    { shape: 'roundRect', col: '#4ade80', base: '#dcfce7', rim: '#15803d', icon: 'note' },
+    { shape: 'heartPad', col: '#c084fc', base: '#f3e8ff', rim: '#7e22ce', icon: 'moon' }
+  ];
+
+  const SWITCH_COUNT = 14;
+  const MAX_HAND_REACH = 145; // Short, compact reach so arms NEVER become screen-spanning bands!
+  const GLOVE_BASE_SCALE = 0.72; // Cute, proportionate glove palm (~36px wide)
+
+  // =========================================================================
+  // Game State
+  // =========================================================================
+  const state = {
+    time: 0,
+    stageIndex: 0,
+    prevStageIndex: 0,
+    stageBlend: 1,
+    stagePressProgress: 0,
+    stageIdleTimer: 0,
+    lastInputTime: performance.now(),
+
+    // Accumulation #1: Collected Stars in Top Bright Strip (visual big glowing stars!)
+    starsTotal: 0,
+    starStripSlots: [], // visual star tokens accumulated in top strip
+    starMedals: 0,      // big rainbow crown stars when row fills up
+
+    // Accumulation #2: 8 Big Colorful Glove Badges in Bottom Strip
+    handCollection: HAND_TYPES.map(() => ({ seen: false, shoved: 0, popAnim: 0 })),
+
+    switches: [],
+    hands: [],
+    furnitureProps: [], // 6 large recognizable scene furniture/landmarks (hiding + hand emergence spots!)
+    decorations: [],    // 18 lively background & floor props (= 24 scene objects per stage!)
+    particles: [],
+    flyingStars: [],
+    flyingGloves: [],
+    shockwaves: [],
+    chainArcs: [],
+
+    comboStep: 0,
+    feverTimer: 0,
+    handSpawnTimer: 0.7,
+    rivalTimer: 4.5,
+    pointers: new Map()
+  };
+
+  // =========================================================================
+  // Math & Color Helpers
+  // =========================================================================
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function dist(x1, y1, x2, y2) { return Math.hypot(x2 - x1, y2 - y1); }
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function lerpColor(c1, c2, t) {
+    const a = hexToRgb(c1), b = hexToRgb(c2);
+    return `rgb(${Math.round(lerp(a[0], b[0], t))},${Math.round(lerp(a[1], b[1], t))},${Math.round(lerp(a[2], b[2], t))})`;
+  }
+
+  function playArea() {
+    return {
+      left: 44,
+      right: W - 44,
+      top: TOP_BAR_H + 34,
+      bottom: H - BOT_BAR_H - 34,
+      horizonY: TOP_BAR_H + (H - TOP_BAR_H - BOT_BAR_H) * 0.44
+    };
+  }
+
+  // =========================================================================
+  // Scene Furniture & Decorations Layout (6 Major Landmarks + 18 Scene Props)
+  // Makes every stage unmistakably look like a Bedroom, Park, Factory, Night Town, or Party!
+  // =========================================================================
+  function buildSceneLayout() {
+    const area = playArea();
+    const pw = area.right - area.left;
+    const ph = area.bottom - area.top;
+
+    // 6 Major Landmarks distributed neatly across upper-mid & lower-mid room/ground
+    // Hands can also pop right out from behind these furniture pieces with short cute arms!
+    const landmarkRatios = [
+      { rx: 0.16, ry: 0.34, kind: 0 },
+      { rx: 0.50, ry: 0.28, kind: 1 },
+      { rx: 0.84, ry: 0.34, kind: 2 },
+      { rx: 0.20, ry: 0.75, kind: 3 },
+      { rx: 0.52, ry: 0.78, kind: 4 },
+      { rx: 0.82, ry: 0.74, kind: 5 }
+    ];
+
+    if (state.furnitureProps.length === 0) {
+      for (let i = 0; i < landmarkRatios.length; i++) {
+        state.furnitureProps.push({
+          id: i,
+          kind: landmarkRatios[i].kind,
+          x: area.left + pw * landmarkRatios[i].rx,
+          y: area.top + ph * landmarkRatios[i].ry,
+          w: 112,
+          h: 82,
+          r: 48,
+          jiggle: 0
+        });
+      }
+    } else {
+      for (let i = 0; i < landmarkRatios.length; i++) {
+        state.furnitureProps[i].x = area.left + pw * landmarkRatios[i].rx;
+        state.furnitureProps[i].y = area.top + ph * landmarkRatios[i].ry;
+      }
+    }
+
+    // 18 Interactive Small Props / Decorations placed deterministically around walls & floor
+    if (state.decorations.length === 0) {
+      const rng = mulberry32(282828);
+      for (let i = 0; i < 18; i++) {
+        const col = i % 6;
+        const row = Math.floor(i / 6);
+        state.decorations.push({
+          index: i,
+          rx: (col + 0.5) / 6 + (rng() - 0.5) * 0.06,
+          ry: 0.10 + row * 0.37 + (rng() - 0.5) * 0.08,
+          x: 0,
+          y: 0,
+          phase: rng() * Math.PI * 2,
+          bounce: 0
+        });
+      }
+    }
+    for (const d of state.decorations) {
+      d.x = clamp(area.left + pw * d.rx, 34, W - 34);
+      d.y = clamp(area.top + ph * d.ry, TOP_BAR_H + 22, H - BOT_BAR_H - 22);
+    }
+
+    // Keep switches inside play area
+    for (const sw of state.switches) {
+      sw.x = clamp(sw.x, area.left + 10, area.right - 10);
+      sw.y = clamp(sw.y, area.top + 10, area.bottom - 10);
+    }
+  }
+
+  // Anchor points for switches so they sit naturally ON carpets, tables, walls, benches, conveyors!
+  function pickNaturalSwitchSpot() {
+    const area = playArea();
+    let bestX = (area.left + area.right) * 0.5;
+    let bestY = (area.top + area.bottom) * 0.5;
+    let bestScore = -1;
+
+    for (let i = 0; i < 28; i++) {
+      const cx = rand(area.left + 18, area.right - 18);
+      const cy = rand(area.top + 18, area.bottom - 18);
+      let minDist = 9999;
+      for (const s of state.switches) {
+        if (s.state === 'PRESSED') continue;
+        minDist = Math.min(minDist, dist(cx, cy, s.x, s.y));
+      }
+      // Don't spawn directly dead-center inside a hiding furniture prop
+      for (const f of state.furnitureProps) {
+        const fd = dist(cx, cy, f.x, f.y);
+        if (fd < 42) minDist = Math.min(minDist, fd * 0.5);
+      }
+      if (minDist > bestScore) {
+        bestScore = minDist;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  function initSwitches() {
+    state.switches = [];
+    for (let i = 0; i < SWITCH_COUNT; i++) {
+      const pt = pickNaturalSwitchSpot();
+      state.switches.push({
+        id: i,
+        designIndex: i % SWITCH_DESIGNS.length,
+        x: pt.x,
+        y: pt.y,
+        vx: 0,
+        vy: 0,
+        r: 29,
+        state: 'READY', // READY, GRABBED, HIDDEN, STARTLED, DIZZY, PRESSED
+        timer: 0,
+        pulse: rand(0, Math.PI * 2),
+        squash: 0,
+        hopZ: 0,
+        hopVz: 0,
+        hiddenPropId: -1,
+        grabbedByHandUid: -1
+      });
+    }
+  }
+
+  // =========================================================================
+  // Stage Transition Logic (Fast & Clear via Press Accumulation + Idle Timer)
+  // =========================================================================
+  function advanceStage() {
+    state.prevStageIndex = state.stageIndex;
+    state.stageIndex = (state.stageIndex + 1) % STAGES.length;
+    state.stageBlend = 0;
+    state.stagePressProgress = 0;
+    state.stageIdleTimer = 0;
+    Sound.stageAdvance();
+
+    // Gently clear old hands so new stage's signature gloves immediately appear!
+    for (const h of state.hands) {
+      if (h.heldSwitchId !== -1) {
+        const sw = state.switches.find(s => s.id === h.heldSwitchId);
+        if (sw) { sw.state = 'READY'; sw.grabbedByHandUid = -1; }
+        h.heldSwitchId = -1;
+      }
+      h.mode = 'RETREATING';
+    }
+
+    // Refresh switch colors & wake hidden switches with a happy hop!
+    state.switches.forEach((sw, idx) => {
+      sw.designIndex = (idx + state.stageIndex * 3) % SWITCH_DESIGNS.length;
+      if (sw.state === 'HIDDEN' || sw.state === 'DIZZY') {
+        sw.state = 'READY';
+        sw.hiddenPropId = -1;
+      }
+      sw.hopVz = rand(140, 220);
+      sw.hopZ = 2;
+    });
+
+    // Bounce all scene furniture to celebrate the new scene!
+    for (const f of state.furnitureProps) f.jiggle = 1.0;
+    spawnConfettiBurst(W * 0.5, TOP_BAR_H + 30, 18);
+
+    // Spawn a signature hand of the new stage right away so the change is unmistakable
+    state.handSpawnTimer = 0.25;
+  }
+
+  // =========================================================================
+  // Visual Particles & Chain Effects
+  // =========================================================================
+  function spawnBurst(x, y, color, count = 12, speed = 210) {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * i) / count + rand(-0.2, 0.2);
+      const sp = rand(speed * 0.45, speed);
+      state.particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        size: rand(6, 12),
+        color,
+        life: rand(0.35, 0.68),
+        maxLife: 0.68,
+        shape: i % 2 === 0 ? 'star' : 'circle'
+      });
+    }
+  }
+
+  function spawnConfettiBurst(x, y, count = 16) {
+    const cols = ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff70a6', '#a855f7'];
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, Math.PI * 2);
+      const sp = rand(90, 260);
+      state.particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 60,
+        size: rand(7, 12),
+        color: cols[i % cols.length],
+        life: rand(0.5, 0.9),
+        maxLife: 0.9,
+        shape: 'star'
+      });
+    }
+  }
+
+  function spawnSweat(x, y) {
+    for (let i = 0; i < 3; i++) {
+      const a = rand(-Math.PI, 0);
+      const sp = rand(80, 160);
+      state.particles.push({
+        x: x + rand(-10, 10),
+        y: y + rand(-10, 10),
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 30,
+        size: rand(5, 8),
+        color: '#38bdf8',
+        life: 0.36,
+        maxLife: 0.36,
+        shape: 'circle'
+      });
+    }
+  }
+
+  function spawnShockwave(x, y, color, maxR = 130) {
+    state.shockwaves.push({ x, y, r: 12, maxR, color, life: 0.42, maxLife: 0.42 });
+  }
+
+  // =========================================================================
+  // Chain Reaction: When a Hand Hides a Switch, Nearby Switches Scatter!
+  // =========================================================================
+  function triggerEscapeChain(originX, originY, hiddenSwitchId) {
+    spawnShockwave(originX, originY, '#ff924c', 210);
+    const area = playArea();
+    const firstWave = [];
+
+    for (const sw of state.switches) {
+      if (sw.id === hiddenSwitchId) continue;
+      if (sw.state !== 'READY' && sw.state !== 'DIZZY') continue;
+      const d = dist(originX, originY, sw.x, sw.y);
+      if (d < 230) {
+        const ang = Math.atan2(sw.y - originY, sw.x - originX) + rand(-0.35, 0.35);
+        sw.state = 'STARTLED';
+        sw.timer = 0.5;
+        sw.vx = Math.cos(ang) * rand(220, 320);
+        sw.vy = Math.sin(ang) * rand(220, 320);
+        sw.hopVz = 220;
+        sw.hopZ = 2;
+        sw.squash = 0.32;
+        spawnSweat(sw.x, sw.y - 12);
+        state.chainArcs.push({
+          x1: originX, y1: originY, x2: sw.x, y2: sw.y,
+          color: '#ffca3a', life: 0.45
+        });
+        firstWave.push(sw);
+      }
+    }
+
+    if (firstWave.length > 0) {
+      Sound.escapeHop();
+      for (const s1 of firstWave) {
+        const px = clamp(s1.x + s1.vx * 0.22, area.left, area.right);
+        const py = clamp(s1.y + s1.vy * 0.22, area.top, area.bottom);
+        for (const sw of state.switches) {
+          if (sw.id === hiddenSwitchId || sw.state !== 'READY') continue;
+          if (dist(px, py, sw.x, sw.y) < 150) {
+            const ang2 = Math.atan2(sw.y - s1.y, sw.x - s1.x) + rand(-0.4, 0.4);
+            sw.state = 'STARTLED';
+            sw.timer = 0.44;
+            sw.vx = Math.cos(ang2) * 240;
+            sw.vy = Math.sin(ang2) * 240;
+            sw.hopVz = 185;
+            sw.hopZ = 2;
+            state.chainArcs.push({
+              x1: s1.x, y1: s1.y, x2: sw.x, y2: sw.y,
+              color: '#ff70a6', life: 0.45
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // Top Star Strip Slot Target Calculation & Immediate Star Accumulation!
+  // =========================================================================
+  const MAX_VISIBLE_STAR_SLOTS = 12;
+
+  function getStarStripSlotPos(slotIdx) {
+    const stripLeft = 22;
+    const stripW = Math.min(430, W * 0.48);
+    const step = (stripW - 36) / MAX_VISIBLE_STAR_SLOTS;
+    return {
+      x: stripLeft + 24 + slotIdx * step,
+      y: TOP_BAR_H * 0.5
+    };
+  }
+
+  function getGloveBadgeSlotPos(typeId) {
+    const stripW = Math.min(620, W - 24);
+    const stripX = (W - stripW) * 0.5;
+    const step = stripW / HAND_TYPES.length;
+    return {
+      x: stripX + step * (typeId + 0.5),
+      y: H - BOT_BAR_H * 0.5
+    };
+  }
+
+  function pressSwitchByPlayer(sw) {
+    if (sw.state === 'PRESSED') return;
+
+    // Knock back any hand holding or hovering near this switch!
+    for (const h of state.hands) {
+      if (h.heldSwitchId === sw.id || dist(h.x, h.y, sw.x, sw.y) < 62) {
+        if (h.heldSwitchId === sw.id) h.heldSwitchId = -1;
+        h.mode = 'RETREATING';
+        markHandShoved(h.typeId, h.x, h.y);
+        spawnSweat(h.x, h.y);
+      }
+    }
+
+    const wasHidden = sw.state === 'HIDDEN';
+    sw.state = 'PRESSED';
+    sw.timer = 0.85;
+    sw.squash = -0.42;
+    sw.hiddenPropId = -1;
+    sw.grabbedByHandUid = -1;
+
+    // Increment total stars & immediately prepare visual slot in top bar!
+    state.starsTotal += 1;
+    state.comboStep = (state.comboStep + 1) % 8;
+    Sound.pressSwitch(state.comboStep);
+
+    const des = SWITCH_DESIGNS[sw.designIndex];
+    spawnBurst(sw.x, sw.y, des.col, 15, 240);
+    spawnShockwave(sw.x, sw.y, '#ffe066', 96);
+
+    // Rescue bonus: uncovering a hidden switch pops out other hidden switches nearby!
+    if (wasHidden) {
+      for (const other of state.switches) {
+        if (other.state === 'HIDDEN' && dist(sw.x, sw.y, other.x, other.y) < 220) {
+          other.state = 'READY';
+          other.hiddenPropId = -1;
+          other.hopVz = 200;
+          other.hopZ = 2;
+          spawnBurst(other.x, other.y, '#ffca3a', 8, 140);
+        }
+      }
+    }
+
+    // Launch big bright star straight into the next slot on the Top Star Strip!
+    const targetSlotIdx = (state.starsTotal - 1) % MAX_VISIBLE_STAR_SLOTS;
+    const dest = getStarStripSlotPos(targetSlotIdx);
+    state.flyingStars.push({
+      x: sw.x,
+      y: sw.y,
+      sx: sw.x,
+      sy: sw.y,
+      tx: dest.x,
+      ty: dest.y,
+      t: 0,
+      slotIdx: targetSlotIdx,
+      starNum: state.starsTotal,
+      color: des.col
+    });
+
+    // Advance stage rapidly via pressed switch accumulation!
+    state.stagePressProgress += 1;
+    if (state.stagePressProgress >= PRESSES_PER_STAGE) {
+      advanceStage();
+    }
+  }
+
+  // =========================================================================
+  // Compact Gloved Hands System (Short sleeves from Nearest Edge OR Furniture!)
+  // No long bands crossing the screen! Hands emerge locally right next to target!
+  // =========================================================================
+  let nextHandUid = 1;
+
+  function difficultyFactor() {
+    return clamp(state.starsTotal / 28, 0, 1);
+  }
+
+  function maxSimultaneousHands() {
+    return Math.round(lerp(3, 6, difficultyFactor()));
+  }
+
+  function handSpeedMul() {
+    return lerp(0.95, 1.48, difficultyFactor());
+  }
+
+  // Finds a compact local origin (either closest screen bezel if within MAX_HAND_REACH,
+  // OR behind the nearest furniture landmark!) so arms are always short & cute!
+  function pickCompactOriginForTarget(tx, ty, preferredDirX = 0, preferredDirY = 0) {
+    const candidates = [];
+
+    // 1. Check 4 screen edges (just outside play bars)
+    candidates.push({ kind: 'edge', edge: 'left', x: -14, y: clamp(ty + rand(-36, 36), TOP_BAR_H + 20, H - BOT_BAR_H - 20) });
+    candidates.push({ kind: 'edge', edge: 'right', x: W + 14, y: clamp(ty + rand(-36, 36), TOP_BAR_H + 20, H - BOT_BAR_H - 20) });
+    candidates.push({ kind: 'edge', edge: 'top', x: clamp(tx + rand(-45, 45), 36, W - 36), y: TOP_BAR_H - 6 });
+    candidates.push({ kind: 'edge', edge: 'bottom', x: clamp(tx + rand(-45, 45), 36, W - 36), y: H - BOT_BAR_H + 6 });
+
+    // 2. Check all 6 scene furniture landmarks (hands pop right out from behind sofas, bushes, crates, clouds!)
+    for (const f of state.furnitureProps) {
+      const ang = Math.atan2(ty - f.y, tx - f.x);
+      candidates.push({
+        kind: 'prop',
+        propId: f.id,
+        edge: 'prop',
+        x: f.x + Math.cos(ang) * 18,
+        y: f.y + Math.sin(ang) * 14
+      });
+    }
+
+    // Score candidates: strongly prefer short distance (55px..155px) & alignment with preferredDir if specified
+    let best = candidates[0];
+    let bestScore = 999999;
+
+    for (const c of candidates) {
+      const d = dist(c.x, c.y, tx, ty);
+      let score = d;
+      if (d < 32) score += 120; // Don't spawn directly on top of center
+
+      if (preferredDirX !== 0 || preferredDirY !== 0) {
+        // For counter-pushing hand: pick an origin on the OPPOSITE side (in the direction of drag!)
+        const vx = c.x - tx;
+        const vy = c.y - ty;
+        const len = Math.max(1, Math.hypot(vx, vy));
+        const dot = (vx / len) * preferredDirX + (vy / len) * preferredDirY;
+        score -= dot * 220; // Strongly prefer origins ahead of the dragged hand!
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+
+    // Guarantee short sleeve: if even the closest anchor is > MAX_HAND_REACH away,
+    // place a cozy little pop-out cuff hole within MAX_HAND_REACH!
+    const finalDist = dist(best.x, best.y, tx, ty);
+    if (finalDist > MAX_HAND_REACH) {
+      const ang = Math.atan2(best.y - ty, best.x - tx);
+      return {
+        kind: 'portal',
+        edge: best.edge,
+        x: tx + Math.cos(ang) * (MAX_HAND_REACH - 15),
+        y: ty + Math.sin(ang) * (MAX_HAND_REACH - 15)
+      };
+    }
+    return best;
+  }
+
+  function chooseHandTypeForCurrentStage(preferredRole = null) {
+    const stagePool = [...STAGES[state.stageIndex].handPool];
+    // Add 1 extra unlocked type as stars grow so variety stays rich while preserving stage identity
+    const unseenGlobal = HAND_TYPES.map(h => h.id).filter(id => !state.handCollection[id].seen);
+    if (state.starsTotal >= 6 && unseenGlobal.length > 0 && Math.random() < 0.35) {
+      stagePool.push(unseenGlobal[0]);
+    }
+
+    const unseenInPool = stagePool.filter(id => !state.handCollection[id].seen);
+    if (unseenInPool.length > 0 && Math.random() < 0.75) {
+      return pick(unseenInPool);
+    }
+    if (preferredRole) {
+      const roleMatches = stagePool.filter(id => HAND_TYPES[id].role === preferredRole);
+      if (roleMatches.length > 0 && Math.random() < 0.7) return pick(roleMatches);
+    }
+    return pick(stagePool);
+  }
+
+  function markHandSeen(typeId, fromX, fromY) {
+    const slot = state.handCollection[typeId];
+    if (!slot.seen) {
+      slot.seen = true;
+      slot.popAnim = 1.0;
+      // Fly a colorful mini glove stamp down to the Bottom Collection Strip so kids notice!
+      const dest = getGloveBadgeSlotPos(typeId);
+      state.flyingGloves.push({
+        typeId,
+        x: fromX, y: fromY,
+        sx: fromX, sy: fromY,
+        tx: dest.x, ty: dest.y,
+        t: 0
+      });
+    } else {
+      slot.popAnim = Math.max(slot.popAnim, 0.45);
+    }
+  }
+
+  function markHandShoved(typeId, fromX, fromY) {
+    const slot = state.handCollection[typeId];
+    const wasNewShove = slot.shoved === 0;
+    slot.seen = true;
+    slot.shoved += 1;
+    slot.popAnim = 1.0;
+    if (wasNewShove) {
+      const dest = getGloveBadgeSlotPos(typeId);
+      state.flyingGloves.push({
+        typeId,
+        x: fromX, y: fromY,
+        sx: fromX, sy: fromY,
+        tx: dest.x, ty: dest.y,
+        t: 0
+      });
+    }
+  }
+
+  function spawnHand(opts = {}) {
+    const sw = opts.targetSwitch || null;
+    const tx = opts.tx !== undefined ? opts.tx : (sw ? sw.x : W * 0.5);
+    const ty = opts.ty !== undefined ? opts.ty : (sw ? sw.y : H * 0.5);
+    const origin = opts.origin || pickCompactOriginForTarget(tx, ty, opts.dirX || 0, opts.dirY || 0);
+    const typeId = opts.typeId !== undefined ? opts.typeId : chooseHandTypeForCurrentStage(opts.role);
+
+    if (origin.kind === 'prop') {
+      const f = state.furnitureProps.find(p => p.id === origin.propId);
+      if (f) f.jiggle = 0.7;
+    }
+
+    markHandSeen(typeId, origin.x, origin.y);
+    Sound.handPeek();
+
+    const hand = {
+      uid: nextHandUid++,
+      typeId,
+      originKind: origin.kind,
+      anchorX: origin.x,
+      anchorY: origin.y,
+      x: origin.x,
+      y: origin.y,
+      mode: opts.mode || 'LUNGING_POKE',
+      // Modes: LUNGING_POKE, LUNGING_GRAB, DRAGGING_HIDE, GUARDING,
+      //        BEING_DRAGGED, COUNTER_PUSH, RIVAL_SHOVE, RETREATING
+      targetSwitchId: sw ? sw.id : -1,
+      heldSwitchId: -1,
+      targetPropId: -1,
+      goalX: tx,
+      goalY: ty,
+      counterPartnerUid: opts.counterPartnerUid || -1,
+      dragPointerId: null,
+      dragStartX: 0,
+      dragStartY: 0,
+      shovePhase: rand(0, Math.PI * 2),
+      wiggle: rand(0, Math.PI * 2),
+      guardTimer: 0,
+      squash: 0
+    };
+
+    state.hands.push(hand);
+    return hand;
+  }
+
+  // Opposite-side Counter-Hand pops out right in front of the dragged hand to push it back!
+  function spawnCounterPushHand(draggedHand, dragDx, dragDy) {
+    const existing = state.hands.find(
+      h => h.mode === 'COUNTER_PUSH' && h.counterPartnerUid === draggedHand.uid
+    );
+    if (existing) return existing;
+
+    const len = Math.max(1, Math.hypot(dragDx, dragDy));
+    const dirX = dragDx / len;
+    const dirY = dragDy / len;
+
+    // Place compact origin ~95px ahead on the opposite side of draggedHand!
+    const aheadX = clamp(draggedHand.x + dirX * 92, 16, W - 16);
+    const aheadY = clamp(draggedHand.y + dirY * 92, TOP_BAR_H + 6, H - BOT_BAR_H - 6);
+    const origin = pickCompactOriginForTarget(draggedHand.x, draggedHand.y, dirX, dirY);
+    if (dist(origin.x, origin.y, draggedHand.x, draggedHand.y) > 125) {
+      origin.x = aheadX;
+      origin.y = aheadY;
+      origin.kind = 'portal';
+    }
+
+    return spawnHand({
+      origin,
+      tx: draggedHand.x,
+      ty: draggedHand.y,
+      typeId: chooseHandTypeForCurrentStage('counter'),
+      mode: 'COUNTER_PUSH',
+      counterPartnerUid: draggedHand.uid
+    });
+  }
+
+  function provokeMischiefHandNear(px, py, excludeSwitchId = -1) {
+    const activeCount = state.hands.filter(h => h.mode !== 'RETREATING').length;
+    if (activeCount >= maxSimultaneousHands() + 1) return;
+
+    let bestSw = null;
+    let bestD = 99999;
+    for (const sw of state.switches) {
+      if (sw.id === excludeSwitchId || sw.state !== 'READY') continue;
+      const targeted = state.hands.some(h => h.targetSwitchId === sw.id || h.heldSwitchId === sw.id);
+      if (targeted) continue;
+      const d = dist(px, py, sw.x, sw.y);
+      if (d > 45 && d < 340 && d < bestD) {
+        bestD = d;
+        bestSw = sw;
+      }
+    }
+
+    if (bestSw) {
+      const doHide = Math.random() < 0.52;
+      spawnHand({
+        targetSwitch: bestSw,
+        mode: doHide ? 'LUNGING_GRAB' : 'LUNGING_POKE',
+        role: doHide ? 'hide' : 'poke'
+      });
+    }
+  }
+
+  // =========================================================================
+  // Touch & Drag Input (Generous Hitboxes so Taps ALWAYS Succeed cleanly!)
+  // =========================================================================
+  function getPos(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) * (W / r.width),
+      y: (e.clientY - r.top) * (H / r.height)
+    };
+  }
+
+  function hitSoundToggle(x, y) {
+    return dist(x, y, W - 32, TOP_BAR_H * 0.5) <= 24;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    Sound.ensure();
+    state.lastInputTime = performance.now();
+    const p = getPos(e);
+
+    if (hitSoundToggle(p.x, p.y)) {
+      Sound.toggleMute();
+      return;
+    }
+
+    // 1. Tapping a switch ALWAYS works generously unless a glove palm is directly covering its center (<22px)
+    let hitSw = null;
+    let bestSwD = 9999;
+    for (const sw of state.switches) {
+      if (sw.state === 'PRESSED' || sw.state === 'GRABBED') continue;
+      const d = dist(p.x, p.y, sw.x, sw.y);
+      if (d <= sw.r * 1.45 && d < bestSwD) {
+        const covered = state.hands.find(
+          h => h.mode !== 'RETREATING' && dist(h.x, h.y, sw.x, sw.y) < 22
+        );
+        if (!covered) {
+          bestSwD = d;
+          hitSw = sw;
+        }
+      }
+    }
+
+    if (hitSw) {
+      pressSwitchByPlayer(hitSw);
+      if (Math.random() < 0.8) {
+        provokeMischiefHandNear(p.x, p.y, hitSw.id);
+      }
+      state.pointers.set(e.pointerId, {
+        x: p.x, y: p.y, startX: p.x, startY: p.y,
+        vx: 0, vy: 0, grabbedHandUid: -1, counterSpawned: false, moved: false
+      });
+      return;
+    }
+
+    // 2. Check if touching a Gloved Hand to shove/drag it away!
+    let hitHand = null;
+    let bestHandD = 9999;
+    for (let i = state.hands.length - 1; i >= 0; i--) {
+      const h = state.hands[i];
+      if (h.mode === 'RETREATING') continue;
+      const d = dist(p.x, p.y, h.x, h.y);
+      if (d <= 52 && d < bestHandD) {
+        bestHandD = d;
+        hitHand = h;
+      }
+    }
+
+    if (hitHand) {
+      if (hitHand.heldSwitchId !== -1) {
+        const sw = state.switches.find(s => s.id === hitHand.heldSwitchId);
+        if (sw) {
+          sw.state = 'READY';
+          sw.grabbedByHandUid = -1;
+          sw.hopVz = 160;
+          sw.hopZ = 2;
+        }
+        hitHand.heldSwitchId = -1;
+      }
+      hitHand.mode = 'BEING_DRAGGED';
+      hitHand.dragPointerId = e.pointerId;
+      hitHand.dragStartX = hitHand.x;
+      hitHand.dragStartY = hitHand.y;
+      hitHand.squash = 0.26;
+      Sound.shoveSqueak();
+
+      state.pointers.set(e.pointerId, {
+        x: p.x, y: p.y, startX: p.x, startY: p.y,
+        vx: 0, vy: 0, grabbedHandUid: hitHand.uid, counterSpawned: false, moved: false
+      });
+      return;
+    }
+
+    // 3. Tapping furniture pops out any switch hidden behind it!
+    for (const f of state.furnitureProps) {
+      if (dist(p.x, p.y, f.x, f.y) <= f.r + 18) {
+        f.jiggle = 1.0;
+        Sound.propTap();
+        for (const sw of state.switches) {
+          if (sw.state === 'HIDDEN' && sw.hiddenPropId === f.id) {
+            const ang = rand(0, Math.PI * 2);
+            sw.x = clamp(f.x + Math.cos(ang) * 56, 50, W - 50);
+            sw.y = clamp(f.y + Math.sin(ang) * 48, TOP_BAR_H + 35, H - BOT_BAR_H - 35);
+            sw.state = 'READY';
+            sw.hiddenPropId = -1;
+            sw.hopVz = 190;
+            sw.hopZ = 2;
+            spawnBurst(sw.x, sw.y, '#ffca3a', 7, 130);
+          }
+        }
+        break;
+      }
+    }
+
+    for (const d of state.decorations) {
+      if (dist(p.x, p.y, d.x, d.y) < 30) {
+        d.bounce = 1.0;
+        Sound.propTap();
+        break;
+      }
+    }
+
+    provokeMischiefHandNear(p.x, p.y, -1);
+
+    state.pointers.set(e.pointerId, {
+      x: p.x, y: p.y, startX: p.x, startY: p.y,
+      vx: 0, vy: 0, grabbedHandUid: -1, counterSpawned: false, moved: false
+    });
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    const ptr = state.pointers.get(e.pointerId);
+    if (!ptr) return;
+    state.lastInputTime = performance.now();
+
+    const p = getPos(e);
+    ptr.vx = (p.x - ptr.x) * 60;
+    ptr.vy = (p.y - ptr.y) * 60;
+    ptr.x = p.x;
+    ptr.y = p.y;
+
+    const dragDist = dist(p.x, p.y, ptr.startX, ptr.startY);
+    if (dragDist > 12) ptr.moved = true;
+
+    if (ptr.grabbedHandUid !== -1) {
+      const h = state.hands.find(item => item.uid === ptr.grabbedHandUid);
+      if (h && h.mode === 'BEING_DRAGGED') {
+        if (!ptr.counterSpawned && dragDist > 16) {
+          ptr.counterSpawned = true;
+          spawnCounterPushHand(h, p.x - ptr.startX, p.y - ptr.startY);
+        }
+        if (dragDist > 135) {
+          flingHandPair(h);
+          ptr.grabbedHandUid = -1;
+        }
+      }
+    } else if (ptr.moved) {
+      // Swiping over switches presses uncovered ones; swiping into a hand catches & shoves it!
+      for (const sw of state.switches) {
+        if (sw.state === 'READY' && dist(p.x, p.y, sw.x, sw.y) <= sw.r * 1.15) {
+          const covered = state.hands.find(h => h.mode !== 'RETREATING' && dist(h.x, h.y, sw.x, sw.y) < 22);
+          if (!covered) {
+            pressSwitchByPlayer(sw);
+            break;
+          }
+        }
+      }
+      for (const h of state.hands) {
+        if (h.mode !== 'RETREATING' && h.mode !== 'BEING_DRAGGED' && dist(p.x, p.y, h.x, h.y) < 42) {
+          if (h.heldSwitchId !== -1) {
+            const sw = state.switches.find(s => s.id === h.heldSwitchId);
+            if (sw) { sw.state = 'READY'; sw.grabbedByHandUid = -1; }
+            h.heldSwitchId = -1;
+          }
+          h.mode = 'BEING_DRAGGED';
+          h.dragPointerId = e.pointerId;
+          h.dragStartX = h.x;
+          h.dragStartY = h.y;
+          ptr.grabbedHandUid = h.uid;
+          ptr.startX = p.x;
+          ptr.startY = p.y;
+          ptr.counterSpawned = false;
+          Sound.shoveSqueak();
+          break;
+        }
+      }
+    }
+  }, { passive: false });
+
+  function flingHandPair(hand) {
+    hand.mode = 'RETREATING';
+    hand.dragPointerId = null;
+    markHandShoved(hand.typeId, hand.x, hand.y);
+    Sound.flingHand();
+    spawnBurst(hand.x, hand.y, '#ffca3a', 11, 200);
+
+    for (const c of state.hands) {
+      if (c.counterPartnerUid === hand.uid && c.mode === 'COUNTER_PUSH') {
+        c.mode = 'RETREATING';
+        markHandShoved(c.typeId, c.x, c.y);
+        spawnBurst(c.x, c.y, '#7ae582', 9, 180);
+      }
+    }
+  }
+
+  function releasePointer(e) {
+    const ptr = state.pointers.get(e.pointerId);
+    if (!ptr) return;
+
+    if (ptr.grabbedHandUid !== -1) {
+      const h = state.hands.find(item => item.uid === ptr.grabbedHandUid);
+      if (h && h.mode === 'BEING_DRAGGED') {
+        const dragDist = dist(ptr.x, ptr.y, ptr.startX, ptr.startY);
+        const spd = Math.hypot(ptr.vx || 0, ptr.vy || 0);
+        if (!ptr.moved || dragDist <= 14 || spd > 520 || dragDist > 85) {
+          flingHandPair(h);
+        } else {
+          h.mode = 'RETREATING';
+          markHandShoved(h.typeId, h.x, h.y);
+          for (const c of state.hands) {
+            if (c.counterPartnerUid === h.uid && c.mode === 'COUNTER_PUSH') c.mode = 'RETREATING';
+          }
+        }
+        h.dragPointerId = null;
+      }
+    }
+    state.pointers.delete(e.pointerId);
+  }
+
+  canvas.addEventListener('pointerup', releasePointer);
+  canvas.addEventListener('pointercancel', releasePointer);
+
+  // =========================================================================
+  // Simulation Loop
+  // =========================================================================
+  function update(dt) {
+    state.time += dt;
+    state.stageIdleTimer += dt;
+
+    // Auto-advance stage smoothly even during gentle play or 30s+ idle observation
+    if (state.stageIdleTimer >= IDLE_STAGE_SECONDS) {
+      advanceStage();
+    }
+
+    if (state.stageBlend < 1) {
+      state.stageBlend = Math.min(1, state.stageBlend + dt * 0.85);
+    }
+
+    for (const f of state.furnitureProps) {
+      if (f.jiggle > 0) f.jiggle = Math.max(0, f.jiggle - dt * 2.3);
+    }
+    for (const d of state.decorations) {
+      if (d.bounce > 0) d.bounce = Math.max(0, d.bounce - dt * 2.2);
+    }
+    for (const slot of state.handCollection) {
+      if (slot.popAnim > 0) slot.popAnim = Math.max(0, slot.popAnim - dt * 1.9);
+    }
+    for (const st of state.starStripSlots) {
+      if (st.pop > 0) st.pop = Math.max(0, st.pop - dt * 2.2);
+    }
+
+    updateSwitches(dt);
+    updateHands(dt);
+    updateSpawners(dt);
+    updateEffects(dt);
+  }
+
+  function updateSwitches(dt) {
+    const area = playArea();
+
+    for (const sw of state.switches) {
+      sw.pulse += dt * 4.4;
+      if (Math.abs(sw.squash) > 0.001) sw.squash *= Math.pow(0.06, dt);
+
+      if (sw.hopZ > 0 || sw.hopVz !== 0) {
+        sw.hopZ += sw.hopVz * dt;
+        sw.hopVz -= 760 * dt;
+        if (sw.hopZ <= 0) {
+          sw.hopZ = 0;
+          sw.hopVz = 0;
+          sw.squash = -0.2;
+        }
+      }
+
+      if (sw.state === 'STARTLED') {
+        sw.x = clamp(sw.x + sw.vx * dt, area.left + 12, area.right - 12);
+        sw.y = clamp(sw.y + sw.vy * dt, area.top + 12, area.bottom - 12);
+        sw.vx *= Math.pow(0.08, dt);
+        sw.vy *= Math.pow(0.08, dt);
+        sw.timer -= dt;
+        if (sw.timer <= 0) sw.state = 'READY';
+      } else if (sw.state === 'DIZZY') {
+        sw.timer -= dt;
+        if (sw.timer <= 0) {
+          sw.state = 'READY';
+          sw.hopVz = 130;
+          sw.hopZ = 1;
+        }
+      } else if (sw.state === 'PRESSED') {
+        sw.timer -= dt;
+        if (sw.timer <= 0) {
+          const spot = pickNaturalSwitchSpot();
+          sw.x = spot.x;
+          sw.y = spot.y;
+          sw.designIndex = (sw.designIndex + 1 + Math.floor(Math.random() * 3)) % SWITCH_DESIGNS.length;
+          sw.state = 'READY';
+          sw.squash = 0.32;
+          sw.hopVz = 160;
+          sw.hopZ = 2;
+        }
+      }
+
+      // Keep ready switches cleanly spaced
+      if (sw.state === 'READY' || sw.state === 'STARTLED') {
+        for (const o of state.switches) {
+          if (o.id === sw.id || o.state === 'PRESSED' || o.state === 'GRABBED') continue;
+          const dx = sw.x - o.x;
+          const dy = sw.y - o.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 0.1 && d < 64) {
+            const push = ((64 - d) / 64) * 110 * dt;
+            sw.x = clamp(sw.x + (dx / d) * push, area.left + 12, area.right - 12);
+            sw.y = clamp(sw.y + (dy / d) * push, area.top + 12, area.bottom - 12);
+          }
+        }
+      }
+    }
+  }
+
+  // Clamp hand position so its sleeve NEVER stretches beyond MAX_HAND_REACH!
+  function clampHandReach(h) {
+    const dx = h.x - h.anchorX;
+    const dy = h.y - h.anchorY;
+    const d = Math.hypot(dx, dy);
+    const limit = h.mode === 'BEING_DRAGGED' ? MAX_HAND_REACH * 1.15 : MAX_HAND_REACH;
+    if (d > limit) {
+      // Slide anchor subtly or cap reach so arm stays short and cute!
+      h.anchorX = h.x - (dx / d) * limit;
+      h.anchorY = h.y - (dy / d) * limit;
+    }
+  }
+
+  function updateHands(dt) {
+    const spd = handSpeedMul();
+
+    for (let i = state.hands.length - 1; i >= 0; i--) {
+      const h = state.hands[i];
+      h.wiggle += dt * 7.5;
+      h.shovePhase += dt * 22;
+      if (Math.abs(h.squash) > 0.001) h.squash *= Math.pow(0.08, dt);
+
+      if (h.mode === 'LUNGING_POKE') {
+        const sw = state.switches.find(s => s.id === h.targetSwitchId);
+        if (!sw || sw.state !== 'READY') {
+          h.mode = 'RETREATING';
+          continue;
+        }
+        const dx = sw.x - h.x;
+        const dy = sw.y - h.y;
+        const d = Math.hypot(dx, dy);
+        const step = 300 * spd * dt;
+        if (d < 20) {
+          sw.state = 'DIZZY';
+          sw.timer = 1.35;
+          sw.squash = -0.32;
+          h.squash = 0.28;
+          Sound.handBoop();
+          spawnBurst(sw.x, sw.y, '#cbd5e1', 6, 120);
+          h.mode = 'RETREATING';
+        } else {
+          h.x += (dx / d) * step;
+          h.y += (dy / d) * step;
+          clampHandReach(h);
+        }
+      } else if (h.mode === 'LUNGING_GRAB') {
+        const sw = state.switches.find(s => s.id === h.targetSwitchId);
+        if (!sw || sw.state !== 'READY') {
+          h.mode = 'RETREATING';
+          continue;
+        }
+        const dx = sw.x - h.x;
+        const dy = sw.y - h.y;
+        const d = Math.hypot(dx, dy);
+        const step = 290 * spd * dt;
+        if (d < 22) {
+          sw.state = 'GRABBED';
+          sw.grabbedByHandUid = h.uid;
+          h.heldSwitchId = sw.id;
+
+          // Pick nearest furniture landmark to tuck switch behind!
+          let bestF = state.furnitureProps[0];
+          let bestFd = 99999;
+          for (const f of state.furnitureProps) {
+            const fd = dist(sw.x, sw.y, f.x, f.y);
+            if (fd < bestFd) { bestFd = fd; bestF = f; }
+          }
+          h.targetPropId = bestF.id;
+          h.mode = 'DRAGGING_HIDE';
+          Sound.shoveSqueak();
+        } else {
+          h.x += (dx / d) * step;
+          h.y += (dy / d) * step;
+          clampHandReach(h);
+        }
+      } else if (h.mode === 'DRAGGING_HIDE') {
+        const sw = state.switches.find(s => s.id === h.heldSwitchId);
+        const f = state.furnitureProps.find(p => p.id === h.targetPropId);
+        if (!sw || !f || sw.state !== 'GRABBED') {
+          h.heldSwitchId = -1;
+          h.mode = 'RETREATING';
+          continue;
+        }
+        // Tuck switch partway behind furniture edge so its glowing rim still peeks out!
+        const ang = Math.atan2(sw.y - f.y, sw.x - f.x);
+        const gx = f.x + Math.cos(ang) * 34;
+        const gy = f.y + Math.sin(ang) * 26;
+        const dx = gx - h.x;
+        const dy = gy - h.y;
+        const d = Math.hypot(dx, dy);
+        const step = 240 * spd * dt;
+
+        if (d < 16) {
+          sw.x = gx;
+          sw.y = gy;
+          sw.state = 'HIDDEN';
+          sw.hiddenPropId = f.id;
+          sw.grabbedByHandUid = -1;
+          h.heldSwitchId = -1;
+          f.jiggle = 1.0;
+
+          // Re-anchor hand neatly behind this furniture so its arm stays super short!
+          h.anchorX = f.x;
+          h.anchorY = f.y;
+          h.originKind = 'prop';
+
+          triggerEscapeChain(f.x, f.y, sw.id);
+          h.mode = 'GUARDING';
+          h.guardTimer = rand(2.6, 4.2);
+        } else {
+          h.x += (dx / d) * step;
+          h.y += (dy / d) * step;
+          sw.x = h.x;
+          sw.y = h.y;
+          clampHandReach(h);
+        }
+      } else if (h.mode === 'GUARDING') {
+        h.guardTimer -= dt;
+        h.x += Math.sin(state.time * 5 + h.uid) * 12 * dt;
+        h.y += Math.cos(state.time * 4 + h.uid) * 12 * dt;
+        clampHandReach(h);
+        if (h.guardTimer <= 0) h.mode = 'RETREATING';
+      } else if (h.mode === 'BEING_DRAGGED') {
+        const ptr = state.pointers.get(h.dragPointerId);
+        if (!ptr) {
+          h.mode = 'RETREATING';
+          continue;
+        }
+        let tx = ptr.x;
+        let ty = ptr.y;
+
+        const counter = state.hands.find(c => c.mode === 'COUNTER_PUSH' && c.counterPartnerUid === h.uid);
+        if (counter && dist(counter.x, counter.y, h.x, h.y) < 82) {
+          const pulse = 0.5 + 0.5 * Math.sin(h.shovePhase);
+          const resist = 0.35 + 0.16 * pulse;
+          tx = lerp(ptr.x, h.dragStartX, resist);
+          ty = lerp(ptr.y, h.dragStartY, resist);
+
+          const px = -(ptr.y - h.dragStartY);
+          const py = (ptr.x - h.dragStartX);
+          const pl = Math.max(1, Math.hypot(px, py));
+          tx += (px / pl) * Math.sin(h.shovePhase * 1.6) * 7;
+          ty += (py / pl) * Math.sin(h.shovePhase * 1.6) * 7;
+
+          if (Math.random() < dt * 9) {
+            spawnSweat((h.x + counter.x) * 0.5, (h.y + counter.y) * 0.5);
+            h.squash = 0.22;
+            counter.squash = 0.22;
+            if (Math.random() < 0.4) Sound.shoveSqueak();
+          }
+        }
+
+        h.x = lerp(h.x, tx, Math.min(1, dt * 22));
+        h.y = lerp(h.y, ty, Math.min(1, dt * 22));
+        clampHandReach(h);
+      } else if (h.mode === 'COUNTER_PUSH') {
+        const partner = state.hands.find(p => p.uid === h.counterPartnerUid);
+        if (!partner || partner.mode !== 'BEING_DRAGGED') {
+          h.mode = 'RETREATING';
+          continue;
+        }
+        const vx = partner.x - partner.dragStartX;
+        const vy = partner.y - partner.dragStartY;
+        const vl = Math.max(1, Math.hypot(vx, vy));
+        const cx = partner.x + (vx / vl) * 34;
+        const cy = partner.y + (vy / vl) * 34;
+
+        h.x = lerp(h.x, cx, Math.min(1, dt * 20));
+        h.y = lerp(h.y, cy, Math.min(1, dt * 20));
+        clampHandReach(h);
+      } else if (h.mode === 'RIVAL_SHOVE') {
+        h.guardTimer -= dt;
+        const side = (h.uid % 2 === 0) ? -1 : 1;
+        const ox = Math.sin(h.shovePhase) * 16 + side * 16;
+        const oy = Math.cos(h.shovePhase * 0.8) * 8;
+        h.x = lerp(h.x, h.goalX + ox, Math.min(1, dt * 9));
+        h.y = lerp(h.y, h.goalY + oy, Math.min(1, dt * 9));
+        clampHandReach(h);
+
+        if (Math.random() < dt * 4) spawnSweat(h.goalX, h.goalY);
+        if (h.guardTimer <= 0) h.mode = 'RETREATING';
+      } else if (h.mode === 'RETREATING') {
+        const dx = h.anchorX - h.x;
+        const dy = h.anchorY - h.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 16) {
+          state.hands.splice(i, 1);
+          continue;
+        }
+        h.x += (dx / d) * 520 * dt;
+        h.y += (dy / d) * 520 * dt;
+      }
+    }
+  }
+
+  function updateSpawners(dt) {
+    const interval = lerp(1.65, 0.72, difficultyFactor());
+    state.handSpawnTimer -= dt;
+
+    if (state.handSpawnTimer <= 0) {
+      state.handSpawnTimer = interval * rand(0.82, 1.2);
+
+      const active = state.hands.filter(h => h.mode !== 'RETREATING').length;
+      if (active < maxSimultaneousHands()) {
+        const hiddenList = state.switches.filter(s => s.state === 'HIDDEN');
+        if (hiddenList.length >= 5) {
+          const w = pick(hiddenList);
+          w.state = 'READY';
+          w.hiddenPropId = -1;
+          w.hopVz = 170;
+          w.hopZ = 2;
+        }
+
+        const readyList = state.switches.filter(
+          sw => sw.state === 'READY' &&
+          !state.hands.some(h => h.targetSwitchId === sw.id || h.heldSwitchId === sw.id)
+        );
+        if (readyList.length > 0) {
+          const target = pick(readyList);
+          const doHide = Math.random() < 0.46;
+          spawnHand({
+            targetSwitch: target,
+            mode: doHide ? 'LUNGING_GRAB' : 'LUNGING_POKE',
+            role: doHide ? 'hide' : 'poke'
+          });
+        }
+      }
+    }
+
+    // Playful compact shoving match between two rival hands near a furniture piece (keeps 30s+ idle lively!)
+    state.rivalTimer -= dt;
+    if (state.rivalTimer <= 0) {
+      state.rivalTimer = rand(5.2, 7.8);
+      const active = state.hands.filter(h => h.mode !== 'RETREATING').length;
+      if (active + 2 <= maxSimultaneousHands() + 1 && state.furnitureProps.length >= 2) {
+        const f = pick(state.furnitureProps);
+        const mx = clamp(f.x + rand(-40, 40), 90, W - 90);
+        const my = clamp(f.y + 42, TOP_BAR_H + 55, H - BOT_BAR_H - 55);
+        const o1 = { kind: 'portal', x: mx - 68, y: my + rand(-18, 18) };
+        const o2 = { kind: 'portal', x: mx + 68, y: my + rand(-18, 18) };
+        const h1 = spawnHand({ origin: o1, tx: mx, ty: my, mode: 'RIVAL_SHOVE' });
+        const h2 = spawnHand({ origin: o2, tx: mx, ty: my, mode: 'RIVAL_SHOVE' });
+        h1.counterPartnerUid = h2.uid;
+        h2.counterPartnerUid = h1.uid;
+        h1.guardTimer = rand(2.4, 3.6);
+        h2.guardTimer = h1.guardTimer;
+      }
+    }
+  }
+
+  function updateEffects(dt) {
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { state.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 260 * dt;
+    }
+
+    for (let i = state.shockwaves.length - 1; i >= 0; i--) {
+      const s = state.shockwaves[i];
+      s.life -= dt;
+      if (s.life <= 0) { state.shockwaves.splice(i, 1); continue; }
+      s.r = lerp(12, s.maxR, 1 - s.life / s.maxLife);
+    }
+
+    for (let i = state.chainArcs.length - 1; i >= 0; i--) {
+      state.chainArcs[i].life -= dt;
+      if (state.chainArcs[i].life <= 0) state.chainArcs.splice(i, 1);
+    }
+
+    // Flying Stars arriving into Top Bright Star Collection Strip!
+    for (let i = state.flyingStars.length - 1; i >= 0; i--) {
+      const fs = state.flyingStars[i];
+      fs.t += dt * 2.2;
+      if (fs.t >= 1) {
+        // Fill or upgrade visual star slot immediately!
+        if (fs.slotIdx === 0 && fs.starNum > 1) {
+          state.starMedals += 1;
+          state.starStripSlots = [];
+        }
+        state.starStripSlots[fs.slotIdx] = {
+          color: '#ffca3a',
+          accent: fs.color,
+          pop: 1.0
+        };
+        Sound.starArrive();
+        spawnBurst(fs.tx, fs.ty, '#ffca3a', 7, 110);
+        state.flyingStars.splice(i, 1);
+      } else {
+        const ease = 1 - Math.pow(1 - fs.t, 2);
+        fs.x = lerp(fs.sx, fs.tx, ease);
+        fs.y = lerp(fs.sy, fs.ty, ease) - Math.sin(fs.t * Math.PI) * 75;
+      }
+    }
+
+    // Flying Glove Stamps arriving into Bottom Collection Ribbon!
+    for (let i = state.flyingGloves.length - 1; i >= 0; i--) {
+      const fg = state.flyingGloves[i];
+      fg.t += dt * 2.1;
+      if (fg.t >= 1) {
+        state.handCollection[fg.typeId].popAnim = 1.0;
+        spawnBurst(fg.tx, fg.ty, HAND_TYPES[fg.typeId].cuffCol, 8, 120);
+        state.flyingGloves.splice(i, 1);
+      } else {
+        const ease = 1 - Math.pow(1 - fg.t, 2);
+        fg.x = lerp(fg.sx, fg.tx, ease);
+        fg.y = lerp(fg.sy, fg.ty, ease) - Math.sin(fg.t * Math.PI) * 60;
+      }
+    }
+  }
+
+  // =========================================================================
+  // Vector Shape Primitives
+  // =========================================================================
+  function pathRoundRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function pathStar(x, y, spikes, outerR, innerR, rot = -Math.PI / 2) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes;
+      const px = x + Math.cos(a) * r;
+      const py = y + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function pathHeart(x, y, size) {
+    ctx.beginPath();
+    const ty = y - size * 0.34;
+    ctx.moveTo(x, y + size * 0.75);
+    ctx.bezierCurveTo(x - size * 1.1, y + size * 0.1, x - size * 0.95, ty - size * 0.55, x, ty);
+    ctx.bezierCurveTo(x + size * 0.95, ty - size * 0.55, x + size * 1.1, y + size * 0.1, x, y + size * 0.75);
+    ctx.closePath();
+  }
+
+  // =========================================================================
+  // Rich Architectural & Environmental Scene Renderer (Fixes Issue #1 completely!)
+  // Every stage has unmistakable scenery, walls/sky, rugs/paths, windows/trees/buildings!
+  // =========================================================================
+  function drawStageEnvironment() {
+    const cur = STAGES[state.stageIndex];
+    const prev = STAGES[state.prevStageIndex];
+    const t = state.stageBlend;
+    const area = playArea();
+    const hy = area.horizonY;
+
+    const wallTop = t < 1 ? lerpColor(prev.wallTop, cur.wallTop, t) : cur.wallTop;
+    const wallBot = t < 1 ? lerpColor(prev.wallBot, cur.wallBot, t) : cur.wallBot;
+    const floorTop = t < 1 ? lerpColor(prev.floorTop, cur.floorTop, t) : cur.floorTop;
+    const floorBot = t < 1 ? lerpColor(prev.floorBot, cur.floorBot, t) : cur.floorBot;
+
+    // Upper Wall / Sky Gradient
+    const gSky = ctx.createLinearGradient(0, TOP_BAR_H, 0, hy);
+    gSky.addColorStop(0, wallTop);
+    gSky.addColorStop(1, wallBot);
+    ctx.fillStyle = gSky;
+    ctx.fillRect(0, 0, W, hy);
+
+    // Lower Floor / Ground Gradient
+    const gFloor = ctx.createLinearGradient(0, hy, 0, H - BOT_BAR_H);
+    gFloor.addColorStop(0, floorTop);
+    gFloor.addColorStop(1, floorBot);
+    ctx.fillStyle = gFloor;
+    ctx.fillRect(0, hy, W, H - hy);
+
+    const stg = cur.id;
+
+    if (stg === 'morning') {
+      // --- 朝のおへや (Playroom): Striped wallpaper, baseboard, sunny window with curtains, round play rug ---
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+      for (let x = 20; x < W; x += 56) {
+        ctx.fillRect(x, TOP_BAR_H, 22, hy - TOP_BAR_H);
+      }
+      // Wooden Floor Planks
+      ctx.strokeStyle = 'rgba(130, 78, 32, 0.18)';
+      ctx.lineWidth = 2;
+      for (let y = hy + 28; y < H - BOT_BAR_H; y += 34) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+      }
+      // White Baseboard molding
+      ctx.fillStyle = '#fff8eb';
+      ctx.fillRect(0, hy - 10, W, 14);
+      ctx.fillStyle = '#d4a373';
+      ctx.fillRect(0, hy + 4, W, 3);
+
+      // Sunny Bedroom Window on Left-Center Wall
+      const wx = W * 0.30, wy = TOP_BAR_H + (hy - TOP_BAR_H) * 0.48;
+      pathRoundRect(wx - 58, wy - 44, 116, 88, 10);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      // Morning Sun outside window
+      ctx.beginPath();
+      ctx.arc(wx - 22, wy - 14, 16, 0, Math.PI * 2);
+      ctx.fillStyle = '#fde047';
+      ctx.fill();
+      // Window cross muntins
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(wx - 3, wy - 44, 6, 88);
+      ctx.fillRect(wx - 58, wy - 3, 116, 6);
+      // Cute Pink Curtains
+      ctx.fillStyle = '#ff9ebb';
+      pathRoundRect(wx - 70, wy - 48, 22, 96, 8);
+      ctx.fill();
+      pathRoundRect(wx + 48, wy - 48, 22, 96, 8);
+      ctx.fill();
+
+      // Framed Wall Picture + Wall Clock on Right Wall
+      const px = W * 0.72, py = wy - 6;
+      pathRoundRect(px - 34, py - 26, 68, 52, 6);
+      ctx.fillStyle = '#fef08a';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#d97706';
+      ctx.stroke();
+      pathHeart(px, py - 2, 13);
+      ctx.fillStyle = '#fb7185';
+      ctx.fill();
+
+      // Large Cozy Circular Center Play Rug on Floor
+      ctx.beginPath();
+      ctx.ellipse(W * 0.5, hy + (H - BOT_BAR_H - hy) * 0.54, W * 0.34, (H - BOT_BAR_H - hy) * 0.36, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff1f2';
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#fda4af';
+      ctx.stroke();
+      ctx.restore();
+
+    } else if (stg === 'park') {
+      // --- 昼のひろば (Sunny Park): Rolling green hills, puffy clouds, white picket fence, sandy park path, pond ---
+      ctx.save();
+      // Sun with gentle rays in sky
+      const sx = W * 0.85, sy = TOP_BAR_H + 46;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 32 + Math.sin(state.time * 2) * 3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 22, 0, Math.PI * 2);
+      ctx.fillStyle = '#fde047';
+      ctx.fill();
+
+      // Distant Rolling Hills along horizon
+      ctx.fillStyle = '#a3e635';
+      ctx.beginPath();
+      ctx.moveTo(0, hy);
+      ctx.quadraticCurveTo(W * 0.25, hy - 55, W * 0.52, hy);
+      ctx.quadraticCurveTo(W * 0.78, hy - 48, W, hy);
+      ctx.closePath();
+      ctx.fill();
+
+      // White Picket Fence along horizon
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, hy - 14, W, 5);
+      for (let fx = 14; fx < W; fx += 34) {
+        pathRoundRect(fx, hy - 28, 12, 30, 4);
+        ctx.fill();
+      }
+
+      // Winding Sandy Park Path across grass
+      ctx.beginPath();
+      ctx.ellipse(W * 0.5, hy + (H - BOT_BAR_H - hy) * 0.55, W * 0.38, (H - BOT_BAR_H - hy) * 0.32, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#fde68a';
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#fcd34d';
+      ctx.stroke();
+      ctx.restore();
+
+    } else if (stg === 'factory') {
+      // --- 夕方のこうじょう (Sunset Toy Factory): Arched sunset windows, brick wall, pipes, conveyor belt ---
+      ctx.save();
+      // Subtle Brick Courses
+      ctx.fillStyle = 'rgba(180, 75, 25, 0.14)';
+      for (let row = 0; row < 5; row++) {
+        const by = TOP_BAR_H + 16 + row * 38;
+        if (by > hy - 16) break;
+        for (let bx = (row % 2) * 32; bx < W; bx += 64) {
+          ctx.fillRect(bx, by, 52, 22);
+        }
+      }
+
+      // 3 Arched Sunset Factory Windows
+      [0.22, 0.5, 0.78].forEach(rx => {
+        const wx = W * rx, wy = TOP_BAR_H + (hy - TOP_BAR_H) * 0.52;
+        pathRoundRect(wx - 42, wy - 38, 84, 76, 38);
+        ctx.fillStyle = '#fef08a';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#7c2d12';
+        ctx.stroke();
+        ctx.fillStyle = '#7c2d12';
+        ctx.fillRect(wx - 2, wy - 38, 4, 76);
+        ctx.fillRect(wx - 42, wy, 84, 4);
+      });
+
+      // Overhead Colorful Toy Pipes
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, TOP_BAR_H + 14);
+      ctx.lineTo(W, TOP_BAR_H + 14);
+      ctx.stroke();
+
+      // Animated Toy Conveyor Belt across floor!
+      const cy = hy + (H - BOT_BAR_H - hy) * 0.52;
+      pathRoundRect(W * 0.08, cy - 28, W * 0.84, 56, 28);
+      ctx.fillStyle = '#475569';
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#f59e0b';
+      ctx.stroke();
+
+      // Moving Conveyor Chevrons
+      const offset = (state.time * 45) % 44;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 3;
+      for (let x = W * 0.12 + offset; x < W * 0.88; x += 44) {
+        ctx.beginPath();
+        ctx.moveTo(x - 6, cy - 16);
+        ctx.lineTo(x + 6, cy);
+        ctx.lineTo(x - 6, cy + 16);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+    } else if (stg === 'night') {
+      // --- 夜のほしぞら (Starry Night Rooftops): Glowing Crescent Moon, Cozy Silhouette Houses with lit windows ---
+      ctx.save();
+      // Big Friendly Crescent Moon
+      const mx = W * 0.82, my = TOP_BAR_H + 54;
+      ctx.beginPath();
+      ctx.arc(mx, my, 30, 0, Math.PI * 2);
+      ctx.fillStyle = '#fef08a';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(mx + 11, my - 6, 25, 0, Math.PI * 2);
+      ctx.fillStyle = wallTop;
+      ctx.fill();
+
+      // Town Rooftop Silhouettes & Warm Lit Windows along horizon
+      const houseW = 84;
+      for (let hx = 10; hx < W; hx += houseW + 12) {
+        const hh = 42 + ((hx * 17) % 28);
+        ctx.fillStyle = '#1e1b4b';
+        ctx.fillRect(hx, hy - hh, houseW, hh);
+        // Pitched Roof
+        ctx.beginPath();
+        ctx.moveTo(hx - 6, hy - hh);
+        ctx.lineTo(hx + houseW * 0.5, hy - hh - 24);
+        ctx.lineTo(hx + houseW + 6, hy - hh);
+        ctx.closePath();
+        ctx.fill();
+        // Warm Lit Windows
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(hx + 16, hy - hh + 12, 14, 16);
+        ctx.fillRect(hx + 48, hy - hh + 12, 14, 16);
+      }
+
+      // Starlight Stone Terrace Circle on Ground
+      ctx.beginPath();
+      ctx.ellipse(W * 0.5, hy + (H - BOT_BAR_H - hy) * 0.54, W * 0.35, (H - BOT_BAR_H - hy) * 0.34, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.28)';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(199, 210, 254, 0.45)';
+      ctx.stroke();
+      ctx.restore();
+
+    } else {
+      // --- にじのステージ (Rainbow Stage): Giant Rainbow Arch, Festive Bunting Garlands, Checkered Stage Floor ---
+      ctx.save();
+      const rainbowCols = ['#ff595e', '#ff924c', '#ffca3a', '#8ac926', '#1982c4', '#9b5de5'];
+      rainbowCols.forEach((rc, idx) => {
+        ctx.beginPath();
+        ctx.arc(W * 0.5, hy + 10, Math.min(W * 0.38, 280) - idx * 14, Math.PI, 0);
+        ctx.strokeStyle = rc;
+        ctx.lineWidth = 13;
+        ctx.stroke();
+      });
+
+      // Pastel Stage Star Oval on Floor
+      ctx.beginPath();
+      ctx.ellipse(W * 0.5, hy + (H - BOT_BAR_H - hy) * 0.54, W * 0.36, (H - BOT_BAR_H - hy) * 0.35, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#ff70a6';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 18 Stage-Specific Animated Small Props / Decorations
+  // =========================================================================
+  function drawSmallDecorations() {
+    const stg = STAGES[state.stageIndex].id;
+
+    for (const d of state.decorations) {
+      const idx = d.index;
+      const sway = Math.sin(state.time * 2.4 + d.phase);
+      const bScale = 1 + Math.sin(d.bounce * Math.PI) * 0.32;
+
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.scale(bScale, bScale);
+
+      if (stg === 'morning') {
+        // Toy blocks, toy cars, potted plants, books, balls
+        if (idx % 3 === 0) {
+          pathRoundRect(-13, -13, 26, 26, 6);
+          ctx.fillStyle = ['#ff85a1', '#70d6ff', '#ffd166'][idx % 3];
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else if (idx % 3 === 1) {
+          // Little Toy Car
+          pathRoundRect(-16, -6, 32, 14, 6);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.fillStyle = '#334155';
+          ctx.beginPath();
+          ctx.arc(-9, 9, 5, 0, Math.PI * 2);
+          ctx.arc(9, 9, 5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Bouncy Play Ball
+          ctx.beginPath();
+          ctx.arc(0, sway * 2, 12, 0, Math.PI * 2);
+          ctx.fillStyle = '#fb7185';
+          ctx.fill();
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      } else if (stg === 'park') {
+        // Flowers, butterflies, balloons, clovers
+        if (idx % 3 === 0) {
+          ctx.rotate(sway * 0.18);
+          for (let p = 0; p < 5; p++) {
+            const a = (p * Math.PI * 2) / 5;
+            ctx.beginPath();
+            ctx.arc(Math.cos(a) * 8, Math.sin(a) * 8, 6, 0, Math.PI * 2);
+            ctx.fillStyle = ['#ff85a1', '#fff3b0', '#c084fc'][idx % 3];
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(0, 0, 5, 0, Math.PI * 2);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fill();
+        } else if (idx % 3 === 1) {
+          // Fluttering Butterfly
+          ctx.translate(sway * 6, Math.cos(state.time * 3 + idx) * 4);
+          ctx.scale(0.65 + 0.35 * Math.sin(state.time * 11 + idx), 1);
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(-7, 0, 7, 0, Math.PI * 2);
+          ctx.arc(7, 0, 7, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Dandelion / Clover tuft
+          ctx.fillStyle = '#4ade80';
+          ctx.beginPath();
+          ctx.arc(-5, 0, 6, 0, Math.PI * 2);
+          ctx.arc(5, 0, 6, 0, Math.PI * 2);
+          ctx.arc(0, -6, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (stg === 'factory') {
+        // Turning gears, warm indicator bulbs, coils
+        if (idx % 2 === 0) {
+          ctx.rotate(state.time * (idx % 4 === 0 ? 1.5 : -1.5) + idx);
+          ctx.fillStyle = '#d97706';
+          for (let g = 0; g < 6; g++) {
+            ctx.rotate(Math.PI / 3);
+            ctx.fillRect(-3.5, -15, 7, 5);
+          }
+          ctx.beginPath();
+          ctx.arc(0, 0, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(0, 0, 4, 0, Math.PI * 2);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, 9, 0, Math.PI * 2);
+          ctx.fillStyle = '#fde047';
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#78350f';
+          ctx.stroke();
+        }
+      } else if (stg === 'night') {
+        // Twinkling stars, ringed mini-planets, glowing lanterns
+        if (idx % 2 === 0) {
+          const sc = 0.78 + 0.25 * sway;
+          ctx.scale(sc, sc);
+          pathStar(0, 0, 4, 12, 4.5);
+          ctx.fillStyle = '#fef08a';
+          ctx.fill();
+        } else {
+          ctx.rotate(-0.3);
+          ctx.beginPath();
+          ctx.arc(0, 0, 8, 0, Math.PI * 2);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 15, 4, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      } else {
+        // Party candies, hearts, musical notes
+        if (idx % 2 === 0) {
+          pathHeart(0, sway * 3, 11);
+          ctx.fillStyle = ['#ff5d8f', '#ffca3a', '#4cc9f0'][idx % 3];
+          ctx.fill();
+        } else {
+          pathStar(0, 0, 5, 11, 5, state.time + idx);
+          ctx.fillStyle = '#c084fc';
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 6 Major Recognizable Scene Furniture / Landmarks Renderer!
+  // Morning: Sofa, Toy Chest, Bed, Bookshelf, Cushion Table, Teddy Bear
+  // Park: Slide, Tree, Park Bench, Flower Bush, Sandbox, Fountain
+  // Factory: Control Machine, Wooden Crate, Oil Drum, Robot Box, Pipe Valve, Tool Cart
+  // Night: Fluffy Cloud, Telescope, Tent, Night Bush, Streetlamp Bench, Star Chest
+  // =========================================================================
+  function drawFurnitureLandmarks() {
+    const stg = STAGES[state.stageIndex].id;
+
+    for (const f of state.furnitureProps) {
+      const j = Math.sin(f.jiggle * Math.PI * 3) * f.jiggle * 0.14;
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.scale(1 + j, 1 - j);
+
+      // Ground Contact Shadow
+      ctx.beginPath();
+      ctx.ellipse(0, 32, 54, 15, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+      ctx.fill();
+
+      if (stg === 'morning') {
+        if (f.kind % 3 === 0) {
+          // Cozy Kids Sofa
+          pathRoundRect(-46, -26, 92, 46, 16);
+          ctx.fillStyle = '#fb7185';
+          ctx.fill();
+          pathRoundRect(-52, -8, 18, 34, 9);
+          pathRoundRect(34, -8, 18, 34, 9);
+          ctx.fillStyle = '#f43f5e';
+          ctx.fill();
+          pathRoundRect(-38, 4, 76, 22, 10);
+          ctx.fillStyle = '#ffe4e6';
+          ctx.fill();
+        } else if (f.kind % 3 === 1) {
+          // Wooden Toy Chest with Star Emblem
+          pathRoundRect(-44, -22, 88, 50, 10);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fill();
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = '#b45309';
+          ctx.stroke();
+          pathRoundRect(-48, -28, 96, 14, 7);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          pathStar(0, 4, 5, 13, 6);
+          ctx.fillStyle = '#fef08a';
+          ctx.fill();
+        } else {
+          // Plush Teddy / Cushion Table
+          pathRoundRect(-44, -18, 88, 44, 20);
+          ctx.fillStyle = '#a78bfa';
+          ctx.fill();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(-18, 4, 6, 0, Math.PI * 2);
+          ctx.arc(18, 4, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (stg === 'park') {
+        if (f.kind % 3 === 0) {
+          // Park Wooden Bench
+          ctx.fillStyle = '#78350f';
+          ctx.fillRect(-38, 12, 8, 20);
+          ctx.fillRect(30, 12, 8, 20);
+          pathRoundRect(-48, -22, 96, 16, 6);
+          ctx.fillStyle = '#d97706';
+          ctx.fill();
+          pathRoundRect(-48, -2, 96, 16, 6);
+          ctx.fill();
+        } else if (f.kind % 3 === 1) {
+          // Playground Slide / Tree Canopy Bush
+          ctx.fillStyle = '#22c55e';
+          [[-28, 8, 24], [28, 8, 24], [-14, -14, 28], [14, -12, 26], [0, 4, 28]].forEach(([bx, by, br]) => {
+            ctx.beginPath();
+            ctx.arc(bx, by, br, 0, Math.PI * 2);
+            ctx.fill();
+          });
+          ctx.fillStyle = '#ff70a6';
+          [[-16, -6], [15, -8], [2, 10]].forEach(([fx, fy]) => {
+            ctx.beginPath();
+            ctx.arc(fx, fy, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        } else {
+          // Cute Playground Sandbox with Bucket
+          pathRoundRect(-46, -14, 92, 42, 16);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          pathRoundRect(-38, -8, 76, 30, 12);
+          ctx.fillStyle = '#fde68a';
+          ctx.fill();
+          // Red toy bucket
+          pathRoundRect(8, -20, 20, 20, 4);
+          ctx.fillStyle = '#ef4444';
+          ctx.fill();
+        }
+      } else if (stg === 'factory') {
+        if (f.kind % 3 === 0) {
+          // Toy Stamping Machine Console
+          pathRoundRect(-42, -26, 84, 54, 12);
+          ctx.fillStyle = '#64748b';
+          ctx.fill();
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = '#334155';
+          ctx.stroke();
+          // Dial & lights
+          ctx.beginPath();
+          ctx.arc(-16, -4, 12, 0, Math.PI * 2);
+          ctx.fillStyle = '#fef9c3';
+          ctx.fill();
+          ctx.fillStyle = '#22c55e';
+          ctx.beginPath();
+          ctx.arc(16, -8, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(16, 8, 6, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (f.kind % 3 === 1) {
+          // Wooden Shipping Crate
+          pathRoundRect(-40, -26, 80, 54, 8);
+          ctx.fillStyle = '#d97706';
+          ctx.fill();
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = '#92400e';
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-34, -20);
+          ctx.lineTo(34, 22);
+          ctx.moveTo(34, -20);
+          ctx.lineTo(-34, 22);
+          ctx.stroke();
+        } else {
+          // Colorful Toy Storage Drum
+          pathRoundRect(-34, -28, 68, 56, 16);
+          ctx.fillStyle = '#0ea5e9';
+          ctx.fill();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(-34, -8, 68, 14);
+        }
+      } else if (stg === 'night') {
+        if (f.kind % 2 === 0) {
+          // Dreamy Puffy Night Cloud Cushion
+          ctx.fillStyle = '#e0e7ff';
+          [[-28, 8, 22], [28, 8, 22], [-12, -12, 26], [14, -10, 24], [0, 6, 26]].forEach(([cx, cy, cr]) => {
+            ctx.beginPath();
+            ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+            ctx.fill();
+          });
+          pathStar(0, 2, 5, 10, 4.5);
+          ctx.fillStyle = '#fde047';
+          ctx.fill();
+        } else {
+          // Cozy Kids Starry Camping Tent
+          ctx.beginPath();
+          ctx.moveTo(0, -32);
+          ctx.lineTo(46, 26);
+          ctx.lineTo(-46, 26);
+          ctx.closePath();
+          ctx.fillStyle = '#8b5cf6';
+          ctx.fill();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = '#ddd6fe';
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, -8);
+          ctx.lineTo(16, 26);
+          ctx.lineTo(-16, 26);
+          ctx.closePath();
+          ctx.fillStyle = '#fde047';
+          ctx.fill();
+        }
+      } else {
+        // Party Gift Boxes & Cake Tables
+        pathRoundRect(-40, -24, 80, 52, 12);
+        ctx.fillStyle = ['#ff70a6', '#38bdf8', '#facc15'][f.kind % 3];
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-8, -24, 16, 52);
+        ctx.fillRect(-40, -4, 80, 14);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // Toy Lamp Switch Renderer (Tactile Mounted Base + Glowing Dome/Cap!)
+  // =========================================================================
+  function drawSwitchCapPath(shape, r) {
+    if (shape === 'starPad') {
+      pathStar(0, 0, 5, r * 1.12, r * 0.64);
+    } else if (shape === 'heartPad') {
+      pathHeart(0, -2, r * 1.02);
+    } else if (shape === 'roundRect' || shape === 'square Lamp') {
+      pathRoundRect(-r * 0.95, -r * 0.95, r * 1.9, r * 1.9, r * 0.42);
+    } else if (shape === 'hexPad') {
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else if (shape === 'flowerPad') {
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        const rad = r * (0.84 + 0.22 * Math.cos(a * 6));
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+    }
+  }
+
+  function drawSwitchEmblem(icon, r) {
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    if (icon === 'star') {
+      pathStar(0, 0, 5, r * 0.42, r * 0.2);
+      ctx.fill();
+    } else if (icon === 'heart') {
+      pathHeart(0, -1, r * 0.38);
+      ctx.fill();
+    } else if (icon === 'bolt') {
+      ctx.beginPath();
+      ctx.moveTo(2, -9);
+      ctx.lineTo(-6, 1);
+      ctx.lineTo(0, 1);
+      ctx.lineTo(-2, 10);
+      ctx.lineTo(6, -1);
+      ctx.lineTo(0, -1);
+      ctx.closePath();
+      ctx.fill();
+    } else if (icon === 'crown') {
+      ctx.beginPath();
+      ctx.moveTo(-8, 5);
+      ctx.lineTo(-8, -4);
+      ctx.lineTo(-3, 1);
+      ctx.lineTo(0, -6);
+      ctx.lineTo(3, 1);
+      ctx.lineTo(8, -4);
+      ctx.lineTo(8, 5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (icon === 'moon') {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.34, 0.4, Math.PI * 1.7);
+      ctx.arc(4, -3, r * 0.26, Math.PI * 1.6, 0.5, true);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawSingleSwitch(sw) {
+    if (sw.state === 'PRESSED' && sw.timer < 0.65) return;
+
+    const des = SWITCH_DESIGNS[sw.designIndex];
+    const glow = 0.5 + 0.5 * Math.sin(sw.pulse);
+    const sx = 1 - sw.squash * 0.45;
+    const sy = 1 + sw.squash * 0.45;
+
+    ctx.save();
+    ctx.translate(sw.x, sw.y - sw.hopZ);
+
+    // Contact shadow on floor/table
+    ctx.beginPath();
+    ctx.ellipse(0, sw.hopZ + 8, sw.r * 1.05, sw.r * 0.48, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fill();
+
+    ctx.scale(sx, sy);
+
+    // Warm Toy Lamp Glow Aura
+    if (sw.state === 'READY' || sw.state === 'HIDDEN') {
+      ctx.beginPath();
+      ctx.arc(0, 0, sw.r * (1.28 + glow * 0.22), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 245, 157, 0.38)';
+      ctx.fill();
+    }
+
+    // Physical Toy Switch Housing Collar / Base Plate (makes it look like a real toy switch, not a flat symbol!)
+    ctx.beginPath();
+    ctx.ellipse(0, 5, sw.r * 1.08, sw.r * 0.88, 0, 0, Math.PI * 2);
+    ctx.fillStyle = des.rim;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(0, 2, sw.r * 1.02, sw.r * 0.82, 0, 0, Math.PI * 2);
+    ctx.fillStyle = des.base;
+    ctx.fill();
+
+    // Glowing Push-Button Dome
+    const pressY = (sw.state === 'PRESSED' || sw.state === 'DIZZY') ? 2 : -3;
+    ctx.save();
+    ctx.translate(0, pressY);
+    drawSwitchCapPath(des.shape, sw.r * 0.86);
+    ctx.fillStyle = sw.state === 'DIZZY' ? '#cbd5e1' : des.col;
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    // Specular Toy Plastic Highlight
+    ctx.beginPath();
+    ctx.ellipse(-sw.r * 0.24, -sw.r * 0.28, sw.r * 0.28, sw.r * 0.14, -0.45, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.58)';
+    ctx.fill();
+
+    if (sw.state === 'STARTLED' || sw.state === 'GRABBED') {
+      // Cute surprised eyes when running away!
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-6, -1, 5, 0, Math.PI * 2);
+      ctx.arc(6, -1, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(-6, -1, 2.3, 0, Math.PI * 2);
+      ctx.arc(6, -1, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (sw.state === 'DIZZY') {
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(-6, 0, 3.5, 0, Math.PI * 1.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(6, 0, 3.5, 0, Math.PI * 1.5);
+      ctx.stroke();
+    } else {
+      drawSwitchEmblem(des.icon, sw.r * 0.88);
+    }
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Compact Comical Gloved Hand Renderer (Fixes Issue #2 completely!)
+  // Thin, short cartoon wrist/sleeve (~14px thin, max 145px short) + compact cute glove!
+  // =========================================================================
+  function drawCompactGloveHand(h) {
+    const spec = HAND_TYPES[h.typeId];
+    const dx = h.x - h.anchorX;
+    const dy = h.y - h.anchorY;
+    const angle = Math.atan2(dy, dx);
+    const armLen = Math.hypot(dx, dy);
+
+    ctx.save();
+
+    // Optional cute pop-out cuff hole ring if emerging from mid-scene/furniture edge
+    if (h.originKind === 'portal') {
+      ctx.beginPath();
+      ctx.ellipse(h.anchorX, h.anchorY, 14, 9, angle + Math.PI / 2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.26)';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.stroke();
+    }
+
+    // 1. Thin, Short Cartoon Arm / Spring connecting anchor to wrist
+    const wristX = h.x - Math.cos(angle) * 16;
+    const wristY = h.y - Math.sin(angle) * 16;
+    const perpX = -Math.sin(angle);
+    const perpY = Math.cos(angle);
+    const bend = Math.sin(h.wiggle) * Math.min(9, armLen * 0.12);
+    const ctrlX = (h.anchorX + wristX) * 0.5 + perpX * bend;
+    const ctrlY = (h.anchorY + wristY) * 0.5 + perpY * bend;
+
+    if (spec.pattern === 'polka') {
+      // Cute thin toy spring arm!
+      ctx.beginPath();
+      const coils = Math.max(3, Math.floor(armLen / 20));
+      for (let c = 0; c <= coils * 4; c++) {
+        const t = c / (coils * 4);
+        const bx = (1 - t) * (1 - t) * h.anchorX + 2 * (1 - t) * t * ctrlX + t * t * wristX;
+        const by = (1 - t) * (1 - t) * h.anchorY + 2 * (1 - t) * t * ctrlY + t * t * wristY;
+        const wave = Math.sin(t * coils * Math.PI * 2) * 7;
+        const sx = bx + perpX * wave;
+        const sy = by + perpY * wave;
+        if (c === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = spec.outline;
+      ctx.stroke();
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#fde047';
+      ctx.stroke();
+    } else {
+      // Slim, tidy 14px sleeve (never overwhelms the room!)
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(h.anchorX, h.anchorY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, wristX, wristY);
+      ctx.lineWidth = 16;
+      ctx.strokeStyle = spec.outline;
+      ctx.stroke();
+
+      ctx.lineWidth = 11.5;
+      ctx.strokeStyle = spec.sleeveCol;
+      ctx.stroke();
+
+      if (spec.pattern === 'stripe') {
+        ctx.save();
+        ctx.setLineDash([8, 8]);
+        ctx.lineWidth = 10.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.restore();
+      } else if (spec.pattern === 'robot') {
+        ctx.save();
+        ctx.setLineDash([5, 10]);
+        ctx.lineWidth = 11.5;
+        ctx.strokeStyle = '#64748b';
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 2. Proportionate Cute Cartoon Glove Palm & Fingers (scaled cleanly to GLOVE_BASE_SCALE)
+    ctx.translate(h.x, h.y);
+    ctx.rotate(angle + Math.PI / 2);
+    const scX = (1 + h.squash * 0.4) * GLOVE_BASE_SCALE;
+    const scY = (1 - h.squash * 0.32) * GLOVE_BASE_SCALE;
+    ctx.scale(scX, scY);
+
+    drawGloveBodyLocal(spec, h.mode, h.wiggle);
+
+    ctx.restore();
+  }
+
+  // Reusable local glove drawing (used both in-scene and BIG in the Bottom Collection Strip!)
+  function drawGloveBodyLocal(spec, mode, wiggle) {
+    // Soft shadow
+    ctx.save();
+    ctx.translate(3, 5);
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.14)';
+    ctx.fill();
+    ctx.restore();
+
+    const isMitten = spec.pattern === 'cloud' || spec.pattern === 'work' || spec.pattern === 'robot';
+    const isShoving = mode === 'COUNTER_PUSH' || mode === 'BEING_DRAGGED' || mode === 'RIVAL_SHOVE';
+    const spread = isShoving ? 0.34 : 0.21 + Math.sin(wiggle * 1.3) * 0.05;
+
+    ctx.fillStyle = spec.gloveCol;
+    ctx.strokeStyle = spec.outline;
+    ctx.lineWidth = 3.8;
+    ctx.lineJoin = 'round';
+
+    // Cute Thumb
+    ctx.save();
+    ctx.translate(-20, 2);
+    ctx.rotate(-0.65);
+    pathRoundRect(-7.5, -15, 15, 22, 7.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    if (isMitten) {
+      pathRoundRect(-22, -31, 44, 50, 21);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      const fAngles = [-spread, 0, spread];
+      const fLens = [24, 28, 23];
+      for (let f = 0; f < 3; f++) {
+        ctx.save();
+        ctx.translate((f - 1) * 12, -13);
+        ctx.rotate(fAngles[f]);
+        pathRoundRect(-8, -fLens[f], 16, fLens[f] + 9, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      pathRoundRect(-22, -16, 44, 36, 17);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Distinct Decorative Emblem on Back of Each Glove!
+    if (spec.pattern === 'classic') {
+      ctx.strokeStyle = spec.outline;
+      ctx.lineWidth = 2.4;
+      [-6, 0, 6].forEach(ox => {
+        ctx.beginPath();
+        ctx.moveTo(ox, -5);
+        ctx.lineTo(ox, 7);
+        ctx.stroke();
+      });
+    } else if (spec.pattern === 'polka') {
+      ctx.fillStyle = '#ffca3a';
+      [[-8, -5], [8, -4], [0, 6]].forEach(([px, py]) => {
+        ctx.beginPath();
+        ctx.arc(px, py, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else if (spec.pattern === 'magic') {
+      pathStar(0, -1, 5, 10, 4.5);
+      ctx.fillStyle = '#ffd166';
+      ctx.fill();
+    } else if (spec.pattern === 'stripe') {
+      ctx.fillStyle = '#ff595e';
+      ctx.beginPath();
+      ctx.arc(0, 1, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (spec.pattern === 'robot') {
+      ctx.fillStyle = '#ff9f1c';
+      ctx.fillRect(-11, -3, 22, 6);
+    } else if (spec.pattern === 'work') {
+      pathRoundRect(-10, -6, 20, 12, 4);
+      ctx.fillStyle = '#ffe066';
+      ctx.fill();
+    } else if (spec.pattern === 'cloud') {
+      pathHeart(0, -2, 8);
+      ctx.fillStyle = '#ff70a6';
+      ctx.fill();
+    } else if (spec.pattern === 'rubber') {
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.ellipse(-7, -7, 6, 3.5, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Wrist Cuff
+    pathRoundRect(-24, 13, 48, 15, 7.5);
+    ctx.fillStyle = spec.cuffCol;
+    ctx.fill();
+    ctx.strokeStyle = spec.outline;
+    ctx.lineWidth = 3.4;
+    ctx.stroke();
+  }
+
+  // =========================================================================
+  // Zero-Text, Zero-Number Slim Bright Collection Strips (Fixes Issue #3!)
+  // Top Strip:
+  //   - Left: 12 Big Visual Star Slots that light up golden one-by-one + Crown Medals!
+  //   - Center-Right: 5-Stage Sky Progress Strip (with 4 sub-dots showing next stage!)
+  //   - Far-Right: Sound Toggle Icon
+  // Bottom Strip:
+  //   - 8 Large, Bright Glove Collection Slots filling prominently with full-color gloves!
+  // =========================================================================
+  function drawHUDStrips() {
+    // --- TOP BRIGHT STRIP ---
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 252, 242, 0.90)';
+    ctx.fillRect(0, 0, W, TOP_BAR_H);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.55)';
+    ctx.fillRect(0, TOP_BAR_H - 3, W, 3);
+
+    // 1. Visual Star Accumulation Row (Left side - NO NUMBERS, pure big glowing stars!)
+    const starStripW = Math.min(430, W * 0.48);
+    pathRoundRect(14, 7, starStripW, TOP_BAR_H - 14, 21);
+    ctx.fillStyle = '#fffbeb';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#fcd34d';
+    ctx.stroke();
+
+    for (let i = 0; i < MAX_VISIBLE_STAR_SLOTS; i++) {
+      const pos = getStarStripSlotPos(i);
+      const slot = state.starStripSlots[i];
+      if (slot) {
+        const sc = 1 + Math.sin(slot.pop * Math.PI) * 0.42;
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.scale(sc, sc);
+        pathStar(0, 0, 5, 14.5, 6.8);
+        ctx.fillStyle = '#ffca3a';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#d97706';
+        ctx.stroke();
+        // Inner sparkle dot
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // Empty star silhouette waiting to be filled
+        pathStar(pos.x, pos.y, 5, 11, 5.2);
+        ctx.fillStyle = 'rgba(217, 119, 6, 0.16)';
+        ctx.fill();
+      }
+    }
+
+    // Earned Big Rainbow Crown Stars (every 12 stars) displayed right next to star strip!
+    const medalStartX = 20 + starStripW;
+    for (let m = 0; m < Math.min(4, state.starMedals); m++) {
+      const mx = medalStartX + m * 26;
+      const my = TOP_BAR_H * 0.5;
+      pathStar(mx, my, 5, 13, 6, state.time * 1.5 + m);
+      ctx.fillStyle = '#ff70a6';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fbbf24';
+      ctx.stroke();
+    }
+
+    // 2. 5-Stage Sky Progress Strip (Right-Center: Sun -> Tree -> Gear -> Moon -> Rainbow)
+    const stageBarW = Math.min(250, W * 0.30);
+    const stageBarX = W - stageBarW - 72;
+    pathRoundRect(stageBarX, 8, stageBarW, TOP_BAR_H - 16, 20);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.stroke();
+
+    const sStep = stageBarW / STAGES.length;
+    for (let i = 0; i < STAGES.length; i++) {
+      const cx = stageBarX + sStep * (i + 0.5);
+      const cy = TOP_BAR_H * 0.5;
+      const isCur = i === state.stageIndex;
+
+      if (isCur) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+        ctx.fillStyle = '#fef08a';
+        ctx.fill();
+        // Progress arc toward next stage (combines press ratio & idle timer!)
+        const pressProg = state.stagePressProgress / PRESSES_PER_STAGE;
+        const timeProg = state.stageIdleTimer / IDLE_STAGE_SECONDS;
+        const prog = clamp(Math.max(pressProg, timeProg), 0.08, 1);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 16, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+      }
+
+      // Stage Pictogram
+      if (i === 0) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fill();
+      } else if (i === 1) {
+        ctx.beginPath();
+        ctx.arc(cx, cy - 2, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#22c55e';
+        ctx.fill();
+        ctx.fillStyle = '#78350f';
+        ctx.fillRect(cx - 2, cy + 3, 4, 6);
+      } else if (i === 2) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ea580c';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+      } else if (i === 3) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.5, 0.35, Math.PI * 1.7);
+        ctx.fillStyle = '#4f46e5';
+        ctx.fill();
+      } else {
+        ['#ff595e', '#ffca3a', '#1982c4'].forEach((rc, ri) => {
+          ctx.beginPath();
+          ctx.arc(cx, cy + 4, 9 - ri * 2.4, Math.PI, 0);
+          ctx.strokeStyle = rc;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+        });
+      }
+    }
+
+    // 3. Speaker Mute Toggle Icon (Far Right)
+    const spX = W - 34, spY = TOP_BAR_H * 0.5;
+    ctx.beginPath();
+    ctx.arc(spX, spY, 20, 0, Math.PI * 2);
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.stroke();
+
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.moveTo(spX - 9, spY - 4);
+    ctx.lineTo(spX - 4, spY - 4);
+    ctx.lineTo(spX + 2, spY - 9);
+    ctx.lineTo(spX + 2, spY + 9);
+    ctx.lineTo(spX - 4, spY + 4);
+    ctx.lineTo(spX - 9, spY + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    if (Sound.isMuted()) {
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(spX + 5, spY - 5);
+      ctx.lineTo(spX + 12, spY + 5);
+      ctx.moveTo(spX + 12, spY - 5);
+      ctx.lineTo(spX + 5, spY + 5);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#0ea5e9';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(spX + 2, spY, 6, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(spX + 2, spY, 10.5, -0.7, 0.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // --- BOTTOM BRIGHT GLOVE COLLECTION STRIP ---
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 252, 245, 0.92)';
+    ctx.fillRect(0, H - BOT_BAR_H, W, BOT_BAR_H);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.55)';
+    ctx.fillRect(0, H - BOT_BAR_H, W, 3);
+
+    for (let i = 0; i < HAND_TYPES.length; i++) {
+      const pos = getGloveBadgeSlotPos(i);
+      const info = state.handCollection[i];
+      const spec = HAND_TYPES[i];
+      const pop = 1 + Math.sin(info.popAnim * Math.PI) * 0.35;
+
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.scale(pop, pop);
+
+      // Bright Large Badge Backing
+      pathRoundRect(-27, -24, 54, 48, 16);
+      ctx.fillStyle = info.seen ? '#ffffff' : 'rgba(226, 232, 240, 0.65)';
+      ctx.fill();
+      ctx.lineWidth = info.shoved > 0 ? 3.2 : (info.seen ? 2.4 : 1.5);
+      ctx.strokeStyle = info.shoved > 0 ? '#f59e0b' : (info.seen ? spec.cuffCol : '#cbd5e1');
+      ctx.stroke();
+
+      if (info.seen) {
+        // Draw BIG, crisp, detailed full-color glove icon inside slot!
+        ctx.save();
+        ctx.translate(1, 3);
+        ctx.scale(0.56, 0.56);
+        drawGloveBodyLocal(spec, 'IDLE', state.time * 2 + i);
+        ctx.restore();
+      } else {
+        // Faint soft glove silhouette
+        ctx.save();
+        ctx.translate(0, 2);
+        ctx.scale(0.45, 0.45);
+        pathRoundRect(-20, -24, 40, 42, 16);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.32)';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Shiny Star Crown on Gloves You Shoved Away!
+      if (info.shoved > 0) {
+        pathStar(19, -17, 5, 9.5, 4.5);
+        ctx.fillStyle = '#ffca3a';
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#b45309';
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // Foreground Effects Renderer
+  // =========================================================================
+  function drawEffects() {
+    for (const ca of state.chainArcs) {
+      ctx.save();
+      ctx.globalAlpha = clamp(ca.life / 0.45, 0, 1);
+      ctx.setLineDash([7, 5]);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = ca.color;
+      ctx.beginPath();
+      ctx.moveTo(ca.x1, ca.y1);
+      ctx.quadraticCurveTo((ca.x1 + ca.x2) * 0.5, Math.min(ca.y1, ca.y2) - 32, ca.x2, ca.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const s of state.shockwaves) {
+      ctx.save();
+      ctx.globalAlpha = clamp(s.life / s.maxLife, 0, 1);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = s.color;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const p of state.particles) {
+      ctx.save();
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.fillStyle = p.color;
+      if (p.shape === 'star') {
+        pathStar(p.x, p.y, 5, p.size, p.size * 0.45);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Big Golden Flying Stars zooming into Top Collection Strip!
+    for (const fs of state.flyingStars) {
+      ctx.save();
+      pathStar(fs.x, fs.y, 5, 21, 9.5, state.time * 9);
+      ctx.fillStyle = '#ffca3a';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Flying Mini Glove Stamps zooming into Bottom Collection Strip!
+    for (const fg of state.flyingGloves) {
+      ctx.save();
+      ctx.translate(fg.x, fg.y);
+      ctx.scale(0.55, 0.55);
+      drawGloveBodyLocal(HAND_TYPES[fg.typeId], 'IDLE', state.time * 6);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // Master Render Pipeline
+  // =========================================================================
+  function render() {
+    drawStageEnvironment();
+    drawSmallDecorations();
+
+    // Hidden switches peek out from behind furniture landmarks
+    for (const sw of state.switches) {
+      if (sw.state === 'HIDDEN') drawSingleSwitch(sw);
+    }
+
+    // Hands emerging from behind furniture props draw their short sleeve cleanly
+    drawFurnitureLandmarks();
+
+    // Active glowing switches on rugs, tables, grass, conveyors
+    for (const sw of state.switches) {
+      if (sw.state !== 'HIDDEN') drawSingleSwitch(sw);
+    }
+
+    // Compact comical gloved hands
+    for (const h of state.hands) {
+      drawCompactGloveHand(h);
+    }
+
+    // HUD strips & flying collection tokens on top so stars visibly land in their slots!
+    drawHUDStrips();
+    drawEffects();
+  }
+
+  // =========================================================================
+  // Boot & Clamped dt Loop
+  // =========================================================================
+  resize();
+  initSwitches();
+
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
