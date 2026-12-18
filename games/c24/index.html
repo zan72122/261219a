@@ -1,0 +1,2636 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>キャンディに みずを かけつづける</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fff4f7;
+    touch-action: none;
+  }
+  #gameCanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // iPad Pro 2020 横画面比率に最適化した論理座標
+  const W = 1280;
+  const H = 860;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  // テーブルやお皿の上に色水のにじみ・混色・垂れ跡を残すオフスクリーンCanvas
+  const stainCanvas = document.createElement('canvas');
+  stainCanvas.width = W;
+  stainCanvas.height = H;
+  const stainCtx = stainCanvas.getContext('2d');
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+
+    const scaleX = canvas.width / W;
+    const scaleY = canvas.height / H;
+    viewScale = Math.min(scaleX, scaleY);
+    viewOffsetX = (canvas.width - W * viewScale) * 0.5;
+    viewOffsetY = (canvas.height - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // Web Audio API サウンド（道具ごとの水音違い・混色チャイム・ぷるん音）
+  // =========================================================
+  let audioCtx = null;
+  let soundEnabled = true;
+  let noiseBuffer = null;
+  let lastWaterSoundTime = 0;
+  let lastDripSoundTime = 0;
+
+  function initAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      const bufferSize = Math.floor(audioCtx.sampleRate * 1.5);
+      noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playTone(freq, duration = 0.14, vol = 0.075, type = 'sine', slide = 1.35) {
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * slide), now + duration * 0.78);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    } catch (e) {}
+  }
+
+  function playSquishTone(baseFreq = 260) {
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.66, now + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.42, now + 0.22);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    } catch (e) {}
+  }
+
+  function playMixSparkleSound(hueCount) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77, 1046.5, 1174.66];
+    const f = scale[hueCount % scale.length];
+    playTone(f, 0.19, 0.07, 'sine', 1.25);
+    setTimeout(() => playTone(f * 1.25, 0.18, 0.055, 'triangle', 1.12), 55);
+  }
+
+  function playWaterToolSound(toolId) {
+    if (!soundEnabled || !audioCtx || audioCtx.state !== 'running' || !noiseBuffer) return;
+    const nowMs = performance.now();
+    const interval = toolId === 'mist' ? 95 : toolId === 'cup' ? 115 : toolId === 'pitcher' ? 68 : 78;
+    if (nowMs - lastWaterSoundTime < interval) return;
+    lastWaterSoundTime = nowMs;
+
+    try {
+      const now = audioCtx.currentTime;
+      if (toolId === 'cup') {
+        // コップ：ザバーッと太く低い水塊音
+        playTone(210 + Math.random() * 130, 0.13, 0.085, 'sine', 0.72);
+      } else if (toolId === 'pitcher') {
+        // 氷水ピッチャー：カラン＋強い直撃水音
+        playTone(540 + Math.random() * 360, 0.08, 0.06, 'sine', 1.4);
+      } else if (toolId === 'wateringCan') {
+        playTone(420 + Math.random() * 240, 0.07, 0.04, 'sine', 1.25);
+      }
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value =
+        toolId === 'mist' ? 2850 :
+        toolId === 'cup' ? 620 :
+        toolId === 'pitcher' ? 1050 : 1480;
+      filter.Q.value = toolId === 'mist' ? 2.1 : 1.0;
+
+      const gain = audioCtx.createGain();
+      const dur = toolId === 'mist' ? 0.085 : toolId === 'cup' ? 0.15 : 0.11;
+      const peak = toolId === 'mist' ? 0.05 : toolId === 'cup' ? 0.055 : 0.038;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      src.start(now, Math.random() * 0.8, dur + 0.02);
+    } catch (e) {}
+  }
+
+  // =========================================================
+  // 色設計：基本キャンディ色（7色）＋混ざると紫・緑・ターコイズ・虹色が鮮やかに出る混色関数
+  // =========================================================
+  const CANDY_PALETTE = [
+    { id: 'red',     r: 255, g: 66,  b: 118, light: '#ffc0d3' }, // いちごレッド（青と混ざると鮮やかな紫、黄と混ざるとオレンジ）
+    { id: 'yellow',  r: 255, g: 214, b: 28,  light: '#fff3ad' }, // レモンイエロー（青と混ざると鮮やかなエメラルド緑）
+    { id: 'blue',    r: 38,  g: 168, b: 255, light: '#bce6ff' }, // ソーダブルー（赤と混ざると紫、黄と混ざると緑）
+    { id: 'orange',  r: 255, g: 132, b: 32,  light: '#ffd4ad' }, // みかんオレンジ
+    { id: 'lime',    r: 72,  g: 224, b: 118, light: '#c4ffd6' }, // メロンライム
+    { id: 'magenta', r: 238, g: 76,  b: 218, light: '#fbc7f5' }, // ピーチマゼンタ
+    { id: 'cyan',    r: 36,  g: 218, b: 226, light: '#bffffe' }  // ラムネシアン
+  ];
+
+  function rgbStr(c, a = 1) {
+    return `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${a})`;
+  }
+
+  // 減法混色と加法混色の良いとこ取り（赤＋青＝鮮やかな紫、青＋黄＝鮮やかな緑、赤＋黄＝鮮やかなオレンジ）
+  function vividCandyMix(c1, c2, ratio = 0.5) {
+    let r = c1.r * (1 - ratio) + c2.r * ratio;
+    let g = c1.g * (1 - ratio) + c2.g * ratio;
+    let b = c1.b * (1 - ratio) + c2.b * ratio;
+
+    // 黄色＋青 → 鮮やかな緑を強調
+    const yellowBlue =
+      (c1.r > 210 && c1.g > 180 && c1.b < 90 && c2.b > 190 && c2.r < 110) ||
+      (c2.r > 210 && c2.g > 180 && c2.b < 90 && c1.b > 190 && c1.r < 110);
+    if (yellowBlue) {
+      r *= 0.42;
+      g = Math.min(245, g * 1.24 + 35);
+      b = Math.min(210, b * 0.92);
+    }
+
+    // 赤/ピンク＋青 → 鮮やかなバイオレット紫を強調
+    const redBlue =
+      (c1.r > 210 && c1.g < 120 && c2.b > 190 && c2.r < 110) ||
+      (c2.r > 210 && c2.g < 120 && c1.b > 190 && c1.r < 110);
+    if (redBlue) {
+      r = Math.min(235, r * 1.18 + 24);
+      g *= 0.52;
+      b = Math.min(255, b * 1.22 + 28);
+    }
+
+    // 彩度が落ちてグレーっぽくなるのを防ぎ、キャンディシロップらしい透明感ある高彩度に保つ
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    if (max - min < 95) {
+      const mid = (r + g + b) / 3;
+      r = mid + (r - mid) * 1.65 + 10;
+      g = mid + (g - mid) * 1.65 + 8;
+      b = mid + (b - mid) * 1.65 + 14;
+    }
+
+    return {
+      r: Math.max(24, Math.min(255, r)),
+      g: Math.max(24, Math.min(255, g)),
+      b: Math.max(24, Math.min(255, b))
+    };
+  }
+
+  function colorDiff(a, b) {
+    return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+  }
+
+  // =========================================================
+  // レイアウト：左は大きくて違いがひと目で分かる水道具棚、中央は4枚のお皿（近く連結しやすい配置）、右は細く明るい塊リボン棚
+  // =========================================================
+  // 4枚のお皿：お互いの縁が近く、色水が皿のフチを越えて隣の皿へどんどん流れ込む配置
+  const PLATES = [
+    { x: 470, y: 235, rx: 176, ry: 126, type: 'frill', tint: '#ffffff', rim: '#ffd4e5' },
+    { x: 830, y: 235, rx: 176, ry: 126, type: 'frill', tint: '#ffffff', rim: '#cdeeff' },
+    { x: 715, y: 475, rx: 225, ry: 136, type: 'oval',  tint: '#fffefb', rim: '#ffe6ad' },
+    { x: 380, y: 485, rx: 142, ry: 112, type: 'glass', tint: 'rgba(238,252,255,0.78)', rim: '#a2e3ff' }
+  ];
+
+  // テーブルの飾り 22個（レース2、スプーン2、フォーク1、お花6、ミント4、リボン2、角砂糖3、ガラスビーズ2）
+  const TABLE_DECORS = [
+    { kind: 'doily', x: 470, y: 240, r: 196, wetness: 0 },
+    { kind: 'doily', x: 830, y: 240, r: 196, wetness: 0 },
+    { kind: 'spoon', x: 258, y: 345, angle: -0.32, wetness: 0 },
+    { kind: 'spoon', x: 1045, y: 360, angle: 0.38, wetness: 0 },
+    { kind: 'fork',  x: 985, y: 555, angle: -0.48, wetness: 0 },
+    { kind: 'flower', x: 278, y: 128, r: 20, color: '#ff9ebb', wetness: 0 },
+    { kind: 'flower', x: 650, y: 118, r: 22, color: '#ffd166', wetness: 0 },
+    { kind: 'flower', x: 1035, y: 132, r: 20, color: '#90e0ef', wetness: 0 },
+    { kind: 'flower', x: 268, y: 630, r: 21, color: '#cdb4db', wetness: 0 },
+    { kind: 'flower', x: 1050, y: 465, r: 19, color: '#ffadad', wetness: 0 },
+    { kind: 'flower', x: 645, y: 345, r: 18, color: '#ffc6ff', wetness: 0 },
+    { kind: 'mint', x: 305, y: 382, angle: 0.4, wetness: 0 },
+    { kind: 'mint', x: 645, y: 208, angle: -0.5, wetness: 0 },
+    { kind: 'mint', x: 995, y: 412, angle: 0.75, wetness: 0 },
+    { kind: 'mint', x: 515, y: 615, angle: -0.3, wetness: 0 },
+    { kind: 'ribbon', x: 650, y: 68, color: '#ff7aa2', wetness: 0 },
+    { kind: 'ribbon', x: 268, y: 228, color: '#72efdd', wetness: 0 },
+    { kind: 'sugar', x: 1018, y: 235, r: 15, melt: 0, wetness: 0 },
+    { kind: 'sugar', x: 1048, y: 255, r: 15, melt: 0, wetness: 0 },
+    { kind: 'sugar', x: 1022, y: 276, r: 14, melt: 0, wetness: 0 },
+    { kind: 'bead', x: 315, y: 168, r: 10, color: '#70d6ff', wetness: 0 },
+    { kind: 'bead', x: 965, y: 625, r: 11, color: '#ffd670', wetness: 0 }
+  ];
+
+  // =========================================================
+  // 修正点3：左の水道具4種を大きく描き、絵と動きだけで「どう違うか」がひと目で分かる設計
+  // =========================================================
+  const TOOLS = [
+    {
+      // ① じょうろ：バランスよくシャワー状に複数本の水すじがかかる
+      id: 'wateringCan',
+      homeX: 112, homeY: 205,
+      x: 112, y: 205,
+      spoutDX: 82, spoutDY: 18,
+      spread: 54,
+      rate: 5,
+      power: 0.022,
+      ringColor: '#ff6b9d'
+    },
+    {
+      // ② でかコップ：バシャッと重い水塊が一気に落ちて周囲を強く押し流す（連鎖誘発大）
+      id: 'cup',
+      homeX: 112, homeY: 382,
+      x: 112, y: 382,
+      spoutDX: 58, spoutDY: 42,
+      spread: 44,
+      rate: 3,
+      power: 0.048,
+      ringColor: '#38b6ff'
+    },
+    {
+      // ③ ワイド霧吹きスプレー：ふわーっと超広範囲（お皿2枚またぐほど）に細かい霧が一斉にかかる
+      id: 'mist',
+      homeX: 112, homeY: 558,
+      x: 112, y: 558,
+      spoutDX: 74, spoutDY: -10,
+      spread: 155,
+      rate: 11,
+      power: 0.013,
+      ringColor: '#ffb703'
+    },
+    {
+      // ④ 氷水ジェットピッチャー：ドボドボと太い水流ビームが一点に集中し、狙ったキャンディを瞬時にドロドロにする
+      id: 'pitcher',
+      homeX: 112, homeY: 734,
+      x: 112, y: 734,
+      spoutDX: 68, spoutDY: 28,
+      spread: 22,
+      rate: 5,
+      power: 0.042,
+      ringColor: '#2ec4b6'
+    }
+  ];
+
+  let selectedTool = TOOLS[0];
+  let draggingTool = null;
+  let pointerDown = false;
+  let pointerX = 560;
+  let pointerY = 320;
+  let pourBurstTimer = 0; // コップのザバーッ周期演出など
+  let lastInteractionTime = performance.now();
+
+  // =========================================================
+  // 蓄積要素：(A) 色の層と混色マーブルが広がる虹色の水たまり
+  // =========================================================
+  const puddle = {
+    cx: 665,
+    cy: 736,
+    baseRx: 195,
+    baseRy: 62,
+    growRx: 0,
+    growRy: 0,
+    layers: [
+      { color: { r: 195, g: 238, b: 255 }, rxRatio: 1.0, ryRatio: 1.0, ox: 0, oy: 0, phase: 0, lobes: 7 }
+    ],
+    mixedJewels: [], // 混色で新しく生まれた色（紫・緑・ターコイズ・虹色など）の宝石しずく列
+    hasRainbowLayer: false,
+    ripples: []
+  };
+
+  // 新色誕生時のぷっくり混色ポップ演出
+  const mixBursts = [];
+
+  function spawnMixBurst(x, y, mixedCol, isRainbow = false) {
+    if (mixBursts.length < 18) {
+      mixBursts.push({
+        x,
+        y,
+        color: mixedCol,
+        isRainbow,
+        r: 8,
+        maxR: isRainbow ? 62 : 44,
+        life: 0
+      });
+    }
+  }
+
+  function registerDiscoveredHue(col, x, y) {
+    // 初期パレット色そのままではなく、混ざって生まれた色も含めてコレクション宝石に登録
+    const already = puddle.mixedJewels.some(c => colorDiff(c, col) < 38);
+    if (!already && puddle.mixedJewels.length < 16) {
+      puddle.mixedJewels.push({ r: col.r, g: col.g, b: col.b, pop: 1.0 });
+      playMixSparkleSound(puddle.mixedJewels.length);
+      spawnMixBurst(x, y, col, puddle.mixedJewels.length >= 5);
+    }
+  }
+
+  function addColorToPuddle(color, dropX) {
+    puddle.growRx = Math.min(255, puddle.growRx + 1.35);
+    puddle.growRy = Math.min(56, puddle.growRy + 0.36);
+
+    let incoming = { r: color.r, g: color.g, b: color.b };
+    const recentLayer = puddle.layers[puddle.layers.length - 1];
+
+    // 水たまりの中で既存の色と混ざり合って紫・緑・オレンジ等の新色層が生まれる
+    if (puddle.layers.length > 1) {
+      const partner = puddle.layers[1 + Math.floor(Math.random() * (puddle.layers.length - 1))];
+      if (colorDiff(partner.color, incoming) > 55) {
+        incoming = vividCandyMix(partner.color, incoming, 0.5);
+        registerDiscoveredHue(incoming, dropX, puddle.cy - 12);
+      }
+    }
+
+    const diff = recentLayer ? colorDiff(recentLayer.color, incoming) : 999;
+    if (diff > 20 || puddle.layers.length < 8) {
+      for (let i = 0; i < puddle.layers.length; i++) {
+        puddle.layers[i].rxRatio = Math.min(1.18, puddle.layers[i].rxRatio + 0.018);
+        puddle.layers[i].ryRatio = Math.min(1.18, puddle.layers[i].ryRatio + 0.018);
+      }
+      const clampedOffset = Math.max(-135, Math.min(135, (dropX - puddle.cx) * 0.34));
+      puddle.layers.push({
+        color: incoming,
+        rxRatio: 0.32 + Math.random() * 0.38,
+        ryRatio: 0.34 + Math.random() * 0.38,
+        ox: clampedOffset,
+        oy: (Math.random() - 0.5) * 16,
+        phase: Math.random() * Math.PI * 2,
+        lobes: 5 + Math.floor(Math.random() * 5),
+        isRainbow: puddle.mixedJewels.length >= 4 && puddle.layers.length % 4 === 0
+      });
+      if (puddle.layers.length > 36) {
+        puddle.layers.splice(1, 1);
+      }
+    }
+
+    if (puddle.ripples.length < 20) {
+      puddle.ripples.push({
+        x: Math.max(puddle.cx - 290, Math.min(puddle.cx + 290, dropX)),
+        y: puddle.cy + (Math.random() - 0.5) * 38,
+        r: 4,
+        maxR: 38 + Math.random() * 38,
+        alpha: 0.82,
+        color: incoming
+      });
+    }
+  }
+
+  // =========================================================
+  // 修正点1：(B) 右側の細く明るいコレクションリボン棚（ラウンド途中でもくっついた塊が1つずつリアルタイムに飛んで溜まる！）
+  // =========================================================
+  const COLLECTION_STRIP = {
+    x: 1146,
+    y: 20,
+    w: 116,
+    h: 820
+  };
+  const blobCollection = [];
+  const flyingBlobs = [];
+  const sentClusterKeys = new Set();
+
+  function getCollectionSlotPos(index) {
+    // 細く明るい縦リボン棚の中に、下または上から1個ずつ気持ちよく目に見える大きさで並ぶ（1列〜増えたら2列ジグザグ）
+    if (index < 9) {
+      return {
+        x: COLLECTION_STRIP.x + COLLECTION_STRIP.w * 0.5 + (index % 2 === 0 ? -7 : 7),
+        y: 146 + index * 74
+      };
+    }
+    const col = index % 2;
+    const row = Math.floor((index - 9) / 2) % 10;
+    return {
+      x: COLLECTION_STRIP.x + 34 + col * 48,
+      y: 138 + row * 68
+    };
+  }
+
+  function launchBlobToStrip(sx, sy, colors, memberCount = 2) {
+    const targetIdx = blobCollection.length + flyingBlobs.length;
+    const pos = getCollectionSlotPos(targetIdx);
+    const lobes = [];
+    for (let k = 0; k < 7; k++) {
+      lobes.push(0.84 + Math.random() * 0.34);
+    }
+    const paletteCopy = colors.map(c => ({ r: c.r, g: c.g, b: c.b }));
+    if (paletteCopy.length === 1) {
+      paletteCopy.push(vividCandyMix(paletteCopy[0], { r: 255, g: 225, b: 80 }, 0.45));
+    }
+
+    flyingBlobs.push({
+      sx,
+      sy,
+      x: sx,
+      y: sy,
+      tx: pos.x,
+      ty: pos.y,
+      progress: 0,
+      colors: paletteCopy,
+      lobes,
+      size: Math.min(31, 22 + memberCount * 1.4),
+      wobble: Math.random() * Math.PI * 2
+    });
+  }
+
+  // =========================================================
+  // キャンディ（24個・色7色・お皿をまたいで補色同士が隣り合い混色が生まれやすい配置）
+  // =========================================================
+  let candies = [];
+  let waterDrops = [];
+  let splashWaves = []; // コップのバシャッ波・霧吹きのふわっ雲・ピッチャーの水柱リング
+  let colorStreams = []; // 皿の中＆隣の皿まで勢いよく流れる色水（高速連鎖）
+  let sparkles = [];
+  let roundPhase = 'playing'; // 'playing' | 'allMelted' | 'resetting'
+  let phaseTimer = 0;
+  let roundCount = 0;
+
+  const CANDY_SLOTS = [
+    // 皿0（左上：7個） 右端のキャンディは皿1（右上）や皿3（左下）と近い
+    { plate: 0, dx: 0,    dy: -4,  pal: 0 }, // 赤
+    { plate: 0, dx: -78,  dy: -38, pal: 1 }, // 黄
+    { plate: 0, dx: 82,   dy: -36, pal: 2 }, // 青
+    { plate: 0, dx: -94,  dy: 34,  pal: 2 }, // 青（黄と混ざって緑！）
+    { plate: 0, dx: 0,    dy: 58,  pal: 1 }, // 黄
+    { plate: 0, dx: 98,   dy: 34,  pal: 0 }, // 赤（隣の皿1の青と混ざって紫！）
+    { plate: 0, dx: 0,    dy: -64, pal: 5 }, // マゼンタ
+    // 皿1（右上：7個）
+    { plate: 1, dx: 0,    dy: -4,  pal: 2 }, // 青
+    { plate: 1, dx: -84,  dy: -36, pal: 1 }, // 黄
+    { plate: 1, dx: 78,   dy: -38, pal: 0 }, // 赤
+    { plate: 1, dx: -98,  dy: 32,  pal: 2 }, // 青
+    { plate: 1, dx: 0,    dy: 58,  pal: 3 }, // オレンジ
+    { plate: 1, dx: 92,   dy: 34,  pal: 1 }, // 黄
+    { plate: 1, dx: 0,    dy: -64, pal: 6 }, // シアン
+    // 皿2（中央下大皿：6個） 上の皿0・皿1・左の皿3すべてと色水が流れ合うハブ
+    { plate: 2, dx: -124, dy: -28, pal: 0 }, // 赤
+    { plate: 2, dx: -42,  dy: -42, pal: 2 }, // 青
+    { plate: 2, dx: 44,   dy: -40, pal: 1 }, // 黄
+    { plate: 2, dx: 124,  dy: -24, pal: 5 }, // マゼンタ
+    { plate: 2, dx: -74,  dy: 40,  pal: 1 }, // 黄
+    { plate: 2, dx: 72,   dy: 40,  pal: 2 }, // 青
+    // 皿3（左下ガラス皿：4個）
+    { plate: 3, dx: -48,  dy: -26, pal: 2 }, // 青
+    { plate: 3, dx: 50,   dy: -24, pal: 1 }, // 黄
+    { plate: 3, dx: -44,  dy: 34,  pal: 0 }, // 赤
+    { plate: 3, dx: 48,   dy: 32,  pal: 4 }  // ライム
+  ];
+
+  const CANDY_SHAPES = ['swirl', 'stripe', 'round', 'star', 'heart', 'gem'];
+
+  function getCandySizeMultiplier() {
+    // ベタベタの塊が溜まるほど次のキャンディが目に見えてぷっくり巨大化する！
+    return Math.min(1.52, 1.0 + blobCollection.length * 0.042);
+  }
+
+  function spawnCandies() {
+    candies = [];
+    sentClusterKeys.clear();
+    const sizeMult = getCandySizeMultiplier();
+
+    for (let i = 0; i < CANDY_SLOTS.length; i++) {
+      const slot = CANDY_SLOTS[i];
+      const pl = PLATES[slot.plate];
+      const pal = CANDY_PALETTE[(slot.pal + roundCount * 2) % CANDY_PALETTE.length];
+      const shape = CANDY_SHAPES[(i + roundCount) % CANDY_SHAPES.length];
+      const baseR = (24 + (i % 3) * 2.5) * sizeMult;
+
+      candies.push({
+        id: i,
+        plateIndex: slot.plate,
+        x: pl.x + slot.dx + (Math.random() - 0.5) * 6,
+        y: pl.y + slot.dy + (Math.random() - 0.5) * 6,
+        baseR,
+        r: baseR,
+        color: { r: pal.r, g: pal.g, b: pal.b },
+        baseColor: { r: pal.r, g: pal.g, b: pal.b },
+        light: pal.light,
+        shape,
+        rotation: (Math.random() - 0.5) * 0.8,
+        wetness: 0,
+        melt: 0, // 0〜1: 1分以内の短い遊びで 段階1→2→3→4 まで気持ちよく進む速度設計
+        stage: 1,
+        clusterId: -1,
+        harvestedBlob: false,
+        wobblePhase: Math.random() * Math.PI * 2,
+        spawnAnim: 0,
+        spawnDelay: i * 0.028,
+        dripCooldown: 0.22 + Math.random() * 0.35,
+        swirlColors: [{ r: pal.r, g: pal.g, b: pal.b }],
+        bubbles: []
+      });
+    }
+    roundPhase = 'playing';
+    phaseTimer = 0;
+  }
+
+  stainCtx.clearRect(0, 0, W, H);
+  spawnCandies();
+
+  // =========================================================
+  // にじみ・混色シロップ痕跡（stainCanvas）描画
+  // =========================================================
+  function paintSyrupStain(x, y, radius, color, alpha = 0.065) {
+    const grad = stainCtx.createRadialGradient(x, y, radius * 0.08, x, y, radius);
+    grad.addColorStop(0, rgbStr(color, alpha));
+    grad.addColorStop(0.6, rgbStr(color, alpha * 0.6));
+    grad.addColorStop(1, rgbStr(color, 0));
+    stainCtx.fillStyle = grad;
+    stainCtx.beginPath();
+    stainCtx.arc(x, y, radius, 0, Math.PI * 2);
+    stainCtx.fill();
+  }
+
+  function fadeOldStainsSlightly() {
+    stainCtx.save();
+    stainCtx.globalCompositeOperation = 'destination-out';
+    stainCtx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+    stainCtx.fillRect(0, 0, W, H);
+    stainCtx.restore();
+  }
+
+  // =========================================================
+  // 水道具ごとの個性豊かな放水エフェクトと溶かし処理
+  // =========================================================
+  function emitWaterFromTool(tool, targetX, targetY, dt) {
+    playWaterToolSound(tool.id);
+    const sx = tool.x + tool.spoutDX;
+    const sy = tool.y + tool.spoutDY;
+
+    if (tool.id === 'cup') {
+      // コップ：0.22秒ごとに大きな水塊がドバッ！と落ちてバシャッと広がる波紋リングを出す
+      pourBurstTimer -= dt;
+      if (pourBurstTimer <= 0) {
+        pourBurstTimer = 0.16;
+        for (let i = 0; i < 4; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = Math.random() * tool.spread;
+          waterDrops.push({
+            kind: 'blob',
+            x: sx + (Math.random() - 0.5) * 8,
+            y: sy + (Math.random() - 0.5) * 8,
+            tx: targetX + Math.cos(ang) * dist,
+            ty: targetY + Math.sin(ang) * dist * 0.75,
+            progress: 0,
+            speed: 0.085 + Math.random() * 0.02,
+            arcHeight: 16,
+            r: 11 + Math.random() * 6,
+            power: tool.power
+          });
+        }
+      }
+    } else if (tool.id === 'mist') {
+      // 霧吹きスプレー：細かいキラキラ霧粒が扇状に超広範囲（お皿をまたぐ広さ）へふわーっと広がる
+      for (let i = 0; i < tool.rate; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.sqrt(Math.random()) * tool.spread;
+        waterDrops.push({
+          kind: 'mist',
+          x: sx + (Math.random() - 0.5) * 10,
+          y: sy + (Math.random() - 0.5) * 10,
+          tx: targetX + Math.cos(ang) * dist,
+          ty: targetY + Math.sin(ang) * dist * 0.78,
+          progress: 0,
+          speed: 0.095 + Math.random() * 0.04,
+          arcHeight: 8 + Math.random() * 10,
+          r: 2.5 + Math.random() * 2.4,
+          power: tool.power
+        });
+      }
+      if (Math.random() < 0.35 && splashWaves.length < 14) {
+        splashWaves.push({
+          kind: 'mistCloud',
+          x: targetX,
+          y: targetY,
+          r: 35,
+          maxR: tool.spread * 0.95,
+          life: 0
+        });
+      }
+    } else if (tool.id === 'pitcher') {
+      // 氷水ピッチャー：太く速い直撃ストリーム＋小さな氷粒が混ざって一点を強烈に溶かす
+      for (let i = 0; i < tool.rate; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.random() * tool.spread;
+        const isIce = Math.random() < 0.16;
+        waterDrops.push({
+          kind: isIce ? 'ice' : 'jet',
+          x: sx + (Math.random() - 0.5) * 5,
+          y: sy + (Math.random() - 0.5) * 5,
+          tx: targetX + Math.cos(ang) * dist,
+          ty: targetY + Math.sin(ang) * dist * 0.75,
+          progress: 0,
+          speed: 0.115 + Math.random() * 0.025,
+          arcHeight: 10,
+          r: isIce ? 6.5 : 6.2 + Math.random() * 2.5,
+          power: tool.power
+        });
+      }
+    } else {
+      // じょうろ：5本のきれいなシャワー放物線でお皿全体に気持ちよくかかる
+      for (let i = 0; i < tool.rate; i++) {
+        const lane = (i / (tool.rate - 1) - 0.5) * 2;
+        const lx = targetX + lane * tool.spread * 0.75 + (Math.random() - 0.5) * 16;
+        const ly = targetY + (Math.random() - 0.5) * tool.spread * 0.7;
+        waterDrops.push({
+          kind: 'shower',
+          x: sx + lane * 4,
+          y: sy + lane * 5,
+          tx: lx,
+          ty: ly,
+          progress: 0,
+          speed: 0.072 + Math.random() * 0.02,
+          arcHeight: 30 + Math.random() * 14,
+          r: 4.5 + Math.random() * 2.2,
+          power: tool.power
+        });
+      }
+    }
+  }
+
+  // =========================================================
+  // 修正点2：速くて広い連鎖＆隣のお皿への色水流出と混色
+  // =========================================================
+  function applyWaterAt(x, y, power, tintColor = null, splashBoost = false) {
+    // コップの大水塊が落ちた時はバシャッと広い水しぶき波紋が発生し、周りの色水を押し流す
+    if (splashBoost && splashWaves.length < 16) {
+      splashWaves.push({
+        kind: 'cupSplash',
+        x,
+        y,
+        r: 10,
+        maxR: 92,
+        life: 0
+      });
+    }
+
+    for (const d of TABLE_DECORS) {
+      const dist = Math.hypot(d.x - x, d.y - y);
+      if (dist < 48) {
+        d.wetness = Math.min(1, d.wetness + 0.22);
+        if (d.kind === 'sugar') d.melt = Math.min(0.75, d.melt + power * 1.4);
+      }
+    }
+
+    if (y > puddle.cy - 70 && Math.abs(x - puddle.cx) < puddle.baseRx + puddle.growRx) {
+      if (Math.random() < 0.35) {
+        puddle.ripples.push({
+          x, y,
+          r: 4,
+          maxR: 30 + Math.random() * 24,
+          alpha: 0.65,
+          color: tintColor || { r: 150, g: 228, b: 255 }
+        });
+      }
+    }
+
+    const extraSplashRadius = splashBoost ? 46 : 18;
+
+    for (const c of candies) {
+      if (c.spawnAnim < 0.7) continue;
+      const hitRadius = c.r * 1.65 + extraSplashRadius;
+      const dist = Math.hypot(c.x - x, c.y - y);
+      if (dist < hitRadius) {
+        const factor = 1 - (dist / hitRadius) * 0.5;
+        c.wetness = Math.min(1, c.wetness + power * 12 * factor);
+        c.melt = Math.min(1, c.melt + power * factor);
+
+        // 別のキャンディから流れてきた色水が当たった場合：鮮やかな混色（紫・緑・オレンジ等）が起きて連鎖加速！
+        if (tintColor) {
+          const beforeDiff = colorDiff(c.color, tintColor);
+          if (beforeDiff > 45) {
+            const mixed = vividCandyMix(c.color, tintColor, 0.34);
+            c.color = mixed;
+            paintSyrupStain((c.x + x) * 0.5, (c.y + y) * 0.5, c.r * 1.35, mixed, 0.11);
+            registerDiscoveredHue(mixed, c.x, c.y);
+
+            const hasSwirl = c.swirlColors.some(sc => colorDiff(sc, mixed) < 35);
+            if (!hasSwirl && c.swirlColors.length < 6) {
+              c.swirlColors.push({ r: mixed.r, g: mixed.g, b: mixed.b });
+            }
+          }
+        }
+
+        if (c.melt > 0.09 && Math.random() < 0.55) {
+          const stainR = c.r * (0.95 + c.melt * 1.05);
+          paintSyrupStain(
+            c.x + (Math.random() - 0.5) * c.r * 0.7,
+            c.y + (Math.random() - 0.5) * c.r * 0.6 + c.melt * 8,
+            stainR,
+            c.color,
+            0.055
+          );
+        }
+
+        // コップやピッチャーで強く水をかけた時、すぐ隣のキャンディや隣の皿へ色水が飛び散り連鎖する
+        if (c.melt > 0.16 && splashBoost && Math.random() < 0.55) {
+          spawnColorStreamFromCandy(c, true);
+        }
+
+        if (c.melt > 0.24 && c.bubbles.length < 5 && Math.random() < 0.12) {
+          c.bubbles.push({
+            ox: (Math.random() - 0.5) * c.r * 0.9,
+            oy: (Math.random() - 0.5) * c.r * 0.7,
+            r: 2.5 + Math.random() * 5,
+            life: 0
+          });
+        }
+      }
+    }
+  }
+
+  // 溶け始めたキャンディから、同じ皿だけでなく「隣のお皿のキャンディ」へも色水ストリームが橋渡しで流れて連鎖する
+  function spawnColorStreamFromCandy(c, preferCrossPlate = false) {
+    let samePlateTarget = null;
+    let sameBest = Infinity;
+    let crossPlateTarget = null;
+    let crossBest = Infinity;
+
+    for (const other of candies) {
+      if (other.id === c.id || other.melt >= 0.97) continue;
+      const d = Math.hypot(other.x - c.x, other.y - c.y);
+
+      if (other.plateIndex === c.plateIndex) {
+        if (d < 210) {
+          const score = d * (0.5 + other.melt * 0.8);
+          if (score < sameBest) {
+            sameBest = score;
+            samePlateTarget = other;
+          }
+        }
+      } else {
+        // 隣のお皿のキャンディ（距離380px以内）も積極的に狙う！
+        if (d < 385) {
+          const score = d * (0.45 + other.melt * 0.85);
+          if (score < crossBest) {
+            crossBest = score;
+            crossPlateTarget = other;
+          }
+        }
+      }
+    }
+
+    let chosenTarget = null;
+    // 隣のお皿への越境連鎖を約42%（強制時は75%）の確率で発生させ、皿から皿へ色水の川が流れる！
+    if (crossPlateTarget && (preferCrossPlate || Math.random() < 0.44 || !samePlateTarget)) {
+      chosenTarget = crossPlateTarget;
+    } else if (samePlateTarget) {
+      chosenTarget = samePlateTarget;
+    }
+
+    const goChain = chosenTarget && (Math.random() < 0.76 || c.melt < 0.55);
+    let tx, ty, mode;
+
+    if (goChain) {
+      tx = chosenTarget.x + (Math.random() - 0.5) * 14;
+      ty = chosenTarget.y + (Math.random() - 0.5) * 14;
+      mode = 'chain';
+    } else {
+      tx = Math.max(puddle.cx - 250, Math.min(puddle.cx + 250, c.x + (Math.random() - 0.5) * 85));
+      ty = puddle.cy + (Math.random() - 0.5) * 28;
+      mode = 'puddle';
+    }
+
+    colorStreams.push({
+      x: c.x + (Math.random() - 0.5) * c.r * 0.5,
+      y: c.y + c.r * 0.25,
+      prevX: c.x,
+      prevY: c.y,
+      tx,
+      ty,
+      r: 5.5 + c.melt * 5.2,
+      color: { r: c.color.r, g: c.color.g, b: c.color.b },
+      mode,
+      isCrossPlate: chosenTarget ? chosenTarget.plateIndex !== c.plateIndex : false,
+      speed: mode === 'chain' ? 145 + Math.random() * 55 : 165 + Math.random() * 55,
+      life: 0
+    });
+  }
+
+  // =========================================================
+  // 4段階進行・リアルタイム塊コレクション蓄積（1分以内に全段階＋複数回の塊蓄積を体験可能）
+  // =========================================================
+  let currentClusters = [];
+
+  function updateCandyStagesAndClusters(dt) {
+    let meltedCount = 0;
+    let totalMelt = 0;
+
+    for (const c of candies) {
+      if (c.spawnDelay > 0) {
+        c.spawnDelay -= dt;
+        continue;
+      }
+      if (c.spawnAnim < 1) {
+        const prev = c.spawnAnim;
+        c.spawnAnim = Math.min(1, c.spawnAnim + dt * 3.8);
+        if (prev === 0 && c.spawnAnim > 0) {
+          playTone(520 + (c.id % 6) * 65, 0.13, 0.05, 'sine', 1.2);
+        }
+      }
+
+      // 濡れたキャンディは放置でもどんどん溶け進み、色水が流れ続ける（高速化）
+      if (c.wetness > 0.03 && c.melt < 1) {
+        const passiveRate = (0.028 + c.melt * 0.042) * c.wetness;
+        c.melt = Math.min(1, c.melt + passiveRate * dt);
+        c.wetness = Math.max(0.24, c.wetness - dt * 0.008);
+      }
+
+      totalMelt += c.melt;
+
+      // 4段階更新：(1)ツヤツヤ → (2)にじむ → (3)くっついて塊 → (4)全部溶けて虹色水たまり＆ベタベタ塊
+      const prevStage = c.stage;
+      if (c.melt < 0.18) {
+        c.stage = 1;
+      } else if (c.melt < 0.50) {
+        c.stage = 2;
+      } else if (c.melt < 0.92) {
+        c.stage = 3;
+      } else {
+        c.stage = 4;
+        meltedCount++;
+      }
+
+      if (prevStage < 3 && c.stage === 3) {
+        playSquishTone(240 + (c.id % 5) * 32);
+      }
+
+      c.r = c.baseR * (1 + c.melt * 0.38);
+
+      // 少しでも溶け始めたら（melt >= 0.12）すぐに色水が流れ出して隣も隣のお皿も溶かす連鎖！
+      if (c.melt >= 0.12 && roundPhase === 'playing') {
+        c.dripCooldown -= dt * (1.1 + c.melt * 2.4 + c.wetness * 1.2);
+        if (c.dripCooldown <= 0) {
+          c.dripCooldown = 0.26 + Math.random() * 0.42;
+          if (colorStreams.length < 95) {
+            spawnColorStreamFromCandy(c, false);
+            // よく溶けている時は2方向（水たまり＋隣の皿）へ同時に色水が流れる
+            if (c.melt > 0.48 && Math.random() < 0.45) {
+              spawnColorStreamFromCandy(c, true);
+            }
+          }
+          const nowMs = performance.now();
+          if (nowMs - lastDripSoundTime > 340 && Math.random() < 0.38) {
+            lastDripSoundTime = nowMs;
+            playTone(580 + Math.random() * 420, 0.09, 0.03, 'sine', 1.3);
+          }
+        }
+      }
+
+      for (let i = c.bubbles.length - 1; i >= 0; i--) {
+        c.bubbles[i].life += dt * 1.4;
+        if (c.bubbles[i].life >= 1) c.bubbles.splice(i, 1);
+      }
+    }
+
+    // 全体の65%以上が溶けてきたら、テーブル全体の甘いシロップ熱で残りもスムーズに溶けきる（1分以内に気持ちよく4段階目へ到達）
+    const avgMelt = candies.length > 0 ? totalMelt / candies.length : 0;
+    if (avgMelt > 0.62 && roundPhase === 'playing') {
+      for (const c of candies) {
+        if (c.melt < 0.96) {
+          c.wetness = Math.max(c.wetness, 0.72);
+          c.melt = Math.min(1, c.melt + dt * 0.14);
+        }
+      }
+    }
+
+    // 段階3以上のくっついた塊（クラスター）計算＋混色＋リアルタイム塊コレクション送信！
+    for (const c of candies) c.clusterId = -1;
+    currentClusters = [];
+    let cid = 0;
+
+    for (let i = 0; i < candies.length; i++) {
+      const c = candies[i];
+      if (c.melt < 0.42 || c.clusterId !== -1) continue;
+
+      const members = [c];
+      c.clusterId = cid;
+      const queue = [c];
+
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        for (let j = 0; j < candies.length; j++) {
+          const other = candies[j];
+          if (other.clusterId !== -1 || other.melt < 0.42) continue;
+          const dist = Math.hypot(cur.x - other.x, cur.y - other.y);
+          const mergeDist = (cur.r + other.r) * 1.56 + 28;
+          if (dist < mergeDist) {
+            other.clusterId = cid;
+            members.push(other);
+            queue.push(other);
+          }
+        }
+      }
+
+      if (members.length >= 2) {
+        // くっついた塊の中で色が混ざって紫・緑・虹色マーブルになる！
+        let mixedCol = { r: members[0].color.r, g: members[0].color.g, b: members[0].color.b };
+        const clusterColors = [];
+        let cx = 0, cy = 0, avgM = 0;
+
+        for (let k = 0; k < members.length; k++) {
+          const m = members[k];
+          cx += m.x;
+          cy += m.y;
+          avgM += m.melt;
+          if (k > 0) {
+            mixedCol = vividCandyMix(mixedCol, m.color, 0.45);
+          }
+          if (clusterColors.length < 5) {
+            clusterColors.push({ r: m.baseColor.r, g: m.baseColor.g, b: m.baseColor.b });
+          }
+        }
+        cx /= members.length;
+        cy /= members.length;
+        avgM /= members.length;
+
+        registerDiscoveredHue(mixedCol, cx, cy);
+
+        for (const m of members) {
+          m.color = vividCandyMix(m.color, mixedCol, dt * 1.15);
+          if (m.swirlColors.length < 6) {
+            const pick = clusterColors[Math.floor(Math.random() * clusterColors.length)];
+            if (!m.swirlColors.some(sc => colorDiff(sc, pick) < 32)) {
+              m.swirlColors.push(pick);
+            }
+          }
+        }
+
+        // ★重要改善：ラウンド終了を待たず、くっついてベタベタ塊になった時点で1つずつ右側リボン棚へぷるんと飛んで溜まっていく！
+        const unharvested = members.filter(m => !m.harvestedBlob);
+        if (avgM > 0.62 && unharvested.length >= 2) {
+          const take = unharvested.slice(0, 3);
+          take.forEach(m => { m.harvestedBlob = true; });
+          const blobCols = [mixedCol, ...take.map(m => m.baseColor)];
+          launchBlobToStrip(cx, cy, blobCols, take.length);
+        }
+      }
+
+      currentClusters.push({ id: cid, members });
+      cid++;
+    }
+
+    // 段階4：全キャンディが溶けきったら虹色水たまりとベタベタ塊のクライマックス → 残りの塊もリボン棚へ収納 → 少し大きくなった新キャンディが並ぶ
+    if (roundPhase === 'playing' && candies.length > 0 && meltedCount === candies.length) {
+      roundPhase = 'allMelted';
+      phaseTimer = 0;
+      playSquishTone(320);
+
+      for (let k = 0; k < 34; k++) {
+        sparkles.push({
+          x: 260 + Math.random() * 820,
+          y: 150 + Math.random() * 610,
+          r: 3.5 + Math.random() * 5.5,
+          life: 0,
+          speed: 0.65 + Math.random() * 0.7
+        });
+      }
+    } else if (roundPhase === 'allMelted') {
+      phaseTimer += dt;
+      if (Math.random() < 0.45 && candies.length > 0) {
+        const pick = candies[Math.floor(Math.random() * candies.length)];
+        addColorToPuddle(pick.color, pick.x);
+      }
+      if (phaseTimer >= 1.9) {
+        harvestFinalBlobs();
+        roundPhase = 'resetting';
+        phaseTimer = 0;
+      }
+    } else if (roundPhase === 'resetting') {
+      phaseTimer += dt;
+      if (phaseTimer >= 0.95 && flyingBlobs.length === 0) {
+        roundCount++;
+        fadeOldStainsSlightly();
+        spawnCandies();
+      }
+    }
+  }
+
+  function harvestFinalBlobs() {
+    // まだリボン棚へ飛んでいない残りのベタベタ塊も2〜3個にまとめてリボン棚へ飛ばす
+    const remaining = candies.filter(c => !c.harvestedBlob);
+    if (remaining.length > 0) {
+      const chunkCount = Math.min(3, Math.ceil(remaining.length / 4));
+      for (let i = 0; i < chunkCount; i++) {
+        const slice = remaining.slice(i * 4, (i + 1) * 4);
+        if (slice.length === 0) continue;
+        let cx = 0, cy = 0;
+        const cols = [];
+        for (const s of slice) {
+          cx += s.x;
+          cy += s.y;
+          cols.push(s.color);
+        }
+        launchBlobToStrip(cx / slice.length, cy / slice.length, cols, slice.length);
+      }
+    }
+    candies = [];
+    currentClusters = [];
+  }
+
+  // =========================================================
+  // 放置（30秒以上無操作）でも色水が滴り・連鎖し・水面が揺れ続ける自律変化
+  // =========================================================
+  let ambientDropTimer = 1.1;
+
+  function updateAmbientWorld(dt, nowMs) {
+    const idleSec = (nowMs - lastInteractionTime) * 0.001;
+    ambientDropTimer -= dt;
+
+    if (ambientDropTimer <= 0) {
+      ambientDropTimer = idleSec > 3 ? 0.85 : 1.7;
+
+      const wetCandies = candies.filter(c => c.wetness > 0.04 && c.melt < 0.98);
+      if (wetCandies.length > 0) {
+        const pick = wetCandies[Math.floor(Math.random() * wetCandies.length)];
+        spawnColorStreamFromCandy(pick, Math.random() < 0.45);
+      } else if (idleSec > 2.8 && candies.length > 0 && roundPhase === 'playing') {
+        const target = candies[Math.floor(Math.random() * candies.length)];
+        waterDrops.push({
+          kind: 'blob',
+          x: TOOLS[3].x + TOOLS[3].spoutDX,
+          y: TOOLS[3].y + TOOLS[3].spoutDY,
+          tx: target.x + (Math.random() - 0.5) * 14,
+          ty: target.y + (Math.random() - 0.5) * 14,
+          progress: 0,
+          speed: 0.045,
+          arcHeight: 42,
+          r: 7,
+          power: 0.08
+        });
+      }
+
+      if (puddle.ripples.length < 14) {
+        const rx = puddle.baseRx + puddle.growRx;
+        puddle.ripples.push({
+          x: puddle.cx + (Math.random() - 0.5) * rx * 1.35,
+          y: puddle.cy + (Math.random() - 0.5) * 42,
+          r: 2,
+          maxR: 24 + Math.random() * 28,
+          alpha: 0.45,
+          color: puddle.layers[puddle.layers.length - 1].color
+        });
+      }
+    }
+
+    if (sparkles.length < 34 && Math.random() < 0.25) {
+      if (Math.random() < 0.58) {
+        const rx = puddle.baseRx + puddle.growRx;
+        sparkles.push({
+          x: puddle.cx + (Math.random() - 0.5) * rx * 1.65,
+          y: puddle.cy + (Math.random() - 0.5) * (puddle.baseRy + puddle.growRy) * 1.2,
+          r: 2.5 + Math.random() * 4.2,
+          life: 0,
+          speed: 0.7 + Math.random() * 0.6
+        });
+      } else if (candies.length > 0) {
+        const c = candies[Math.floor(Math.random() * candies.length)];
+        sparkles.push({
+          x: c.x + (Math.random() - 0.5) * c.r,
+          y: c.y + (Math.random() - 0.5) * c.r,
+          r: 2.5 + Math.random() * 3.8,
+          life: 0,
+          speed: 0.8 + Math.random() * 0.6
+        });
+      }
+    }
+  }
+
+  // =========================================================
+  // パーティクル・色水ストリーム・道具移動の更新
+  // =========================================================
+  function updateParticles(dt) {
+    // 水滴着弾
+    for (let i = waterDrops.length - 1; i >= 0; i--) {
+      const d = waterDrops[i];
+      d.progress += d.speed * (dt * 60);
+      if (d.progress >= 1) {
+        applyWaterAt(d.tx, d.ty, d.power, null, d.kind === 'blob');
+        waterDrops.splice(i, 1);
+      }
+    }
+
+    // コップの大波紋・霧吹きの霧リング
+    for (let i = splashWaves.length - 1; i >= 0; i--) {
+      const sw = splashWaves[i];
+      sw.life += dt * (sw.kind === 'cupSplash' ? 2.4 : 1.7);
+      sw.r += (sw.maxR - sw.r) * Math.min(1, dt * 8);
+      if (sw.life >= 1) splashWaves.splice(i, 1);
+    }
+
+    // 混色ポップリング更新
+    for (let i = mixBursts.length - 1; i >= 0; i--) {
+      const mb = mixBursts[i];
+      mb.life += dt * 1.65;
+      mb.r += (mb.maxR - mb.r) * Math.min(1, dt * 7);
+      if (mb.life >= 1) mixBursts.splice(i, 1);
+    }
+
+    // 混色宝石しずくのポップ減衰
+    for (const jw of puddle.mixedJewels) {
+      if (jw.pop > 0) jw.pop = Math.max(0, jw.pop - dt * 2.2);
+    }
+
+    // キャンディから隣や隣の皿・水たまりへ流れる色水ストリーム（太くくっきりしたシロップ筋を描く）
+    for (let i = colorStreams.length - 1; i >= 0; i--) {
+      const s = colorStreams[i];
+      s.life += dt;
+      s.prevX = s.x;
+      s.prevY = s.y;
+
+      const dx = s.tx - s.x;
+      const dy = s.ty - s.y;
+      const dist = Math.hypot(dx, dy);
+
+      // お皿の縁を越えてテーブルクロスにも色水の川がくっきり残る
+      paintSyrupStain(s.x, s.y, s.r * (s.isCrossPlate ? 1.85 : 1.55), s.color, s.isCrossPlate ? 0.068 : 0.05);
+
+      if (dist < 15 || s.life > 4.0) {
+        if (s.mode === 'chain') {
+          // 到達した隣のキャンディ（または隣の皿のキャンディ）をしっかり溶かして混色連鎖！
+          applyWaterAt(s.tx, s.ty, 0.095, s.color, false);
+        } else {
+          addColorToPuddle(s.color, s.x);
+        }
+        colorStreams.splice(i, 1);
+      } else {
+        const step = s.speed * dt;
+        const curve = Math.sin(s.life * 9 + i) * 18 * dt;
+        s.x += (dx / dist) * step + curve;
+        s.y += (dy / dist) * step;
+      }
+    }
+
+    // 水たまりの波紋
+    for (let i = puddle.ripples.length - 1; i >= 0; i--) {
+      const rp = puddle.ripples[i];
+      rp.r += dt * 36;
+      rp.alpha -= dt * 0.45;
+      if (rp.alpha <= 0 || rp.r >= rp.maxR) puddle.ripples.splice(i, 1);
+    }
+
+    // 右の細いリボン棚へ飛んでいくベタベタ塊
+    for (let i = flyingBlobs.length - 1; i >= 0; i--) {
+      const fb = flyingBlobs[i];
+      fb.progress += dt * 1.55;
+      if (fb.progress >= 1) {
+        const slotPos = getCollectionSlotPos(blobCollection.length);
+        blobCollection.push({
+          x: slotPos.x,
+          y: slotPos.y,
+          colors: fb.colors,
+          lobes: fb.lobes,
+          size: fb.size,
+          wobble: fb.wobble,
+          bounce: 1.0
+        });
+        playSquishTone(350 + (blobCollection.length % 7) * 38);
+        flyingBlobs.splice(i, 1);
+      } else {
+        const t = fb.progress;
+        const ease = 1 - Math.pow(1 - t, 3);
+        fb.x = fb.sx + (fb.tx - fb.sx) * ease;
+        fb.y = fb.sy + (fb.ty - fb.sy) * ease - Math.sin(t * Math.PI) * 125;
+      }
+    }
+
+    for (const b of blobCollection) {
+      if (b.bounce > 0) b.bounce = Math.max(0, b.bounce - dt * 2.3);
+    }
+
+    for (let i = sparkles.length - 1; i >= 0; i--) {
+      sparkles[i].life += dt * sparkles[i].speed;
+      if (sparkles[i].life >= 1) sparkles.splice(i, 1);
+    }
+
+    // 水道具の追従移動
+    for (const tool of TOOLS) {
+      if (pointerDown && selectedTool === tool && pointerX > 210 && pointerX < COLLECTION_STRIP.x - 10) {
+        const targetX = pointerX - tool.spoutDX - 8;
+        const targetY = pointerY - tool.spoutDY - 22;
+        tool.x += (targetX - tool.x) * Math.min(1, dt * 16);
+        tool.y += (targetY - tool.y) * Math.min(1, dt * 16);
+      } else if (draggingTool === tool) {
+        const targetX = pointerX - 18;
+        const targetY = pointerY - 22;
+        tool.x += (targetX - tool.x) * Math.min(1, dt * 20);
+        tool.y += (targetY - tool.y) * Math.min(1, dt * 20);
+      } else {
+        tool.x += (tool.homeX - tool.x) * Math.min(1, dt * 7.5);
+        tool.y += (tool.homeY - tool.y) * Math.min(1, dt * 7.5);
+      }
+    }
+
+    if (pointerDown) {
+      const active = draggingTool || selectedTool;
+      const sx = active.x + active.spoutDX;
+      const sy = active.y + active.spoutDY;
+      if (sx > 195 && sx < COLLECTION_STRIP.x) {
+        const aimX = draggingTool ? sx + 26 : pointerX;
+        const aimY = draggingTool ? sy + 44 : pointerY;
+        emitWaterFromTool(active, aimX, aimY, dt);
+      }
+    }
+  }
+
+  // =========================================================
+  // 描画：テーブル背景・飾り22個・お皿4枚
+  // =========================================================
+  function drawTableBackground() {
+    ctx.fillStyle = '#fff7f9';
+    ctx.fillRect(-300, -300, W + 600, H + 600);
+
+    const grid = 48;
+    ctx.fillStyle = 'rgba(255, 212, 228, 0.32)';
+    for (let x = -288; x < W + 288; x += grid * 2) {
+      ctx.fillRect(x, -300, grid, H + 600);
+    }
+    ctx.fillStyle = 'rgba(255, 230, 198, 0.28)';
+    for (let y = -288; y < H + 288; y += grid * 2) {
+      ctx.fillRect(-300, y, W + 600, grid);
+    }
+  }
+
+  function drawTableDecors(timeSec) {
+    for (const d of TABLE_DECORS) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+
+      if (d.kind === 'doily') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
+        ctx.beginPath();
+        const petals = 28;
+        for (let i = 0; i <= petals * 2; i++) {
+          const ang = (i / (petals * 2)) * Math.PI * 2;
+          const rad = i % 2 === 0 ? d.r : d.r - 10;
+          if (i === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad * 0.76);
+          else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad * 0.76);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 202, 220, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 5]);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, d.r - 18, (d.r - 18) * 0.76, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (d.kind === 'spoon' || d.kind === 'fork') {
+        ctx.rotate(d.angle);
+        ctx.fillStyle = 'rgba(150, 130, 140, 0.16)';
+        ctx.beginPath();
+        ctx.roundRect(-6, -50, 14, 108, 6);
+        ctx.fill();
+
+        const grad = ctx.createLinearGradient(-12, -55, 14, 55);
+        grad.addColorStop(0, '#f8fbff');
+        grad.addColorStop(0.5, '#cfdbe6');
+        grad.addColorStop(1, '#eaf2f8');
+        ctx.fillStyle = grad;
+        ctx.strokeStyle = '#aebdca';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(-5, -10, 10, 68, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        if (d.kind === 'spoon') {
+          ctx.beginPath();
+          ctx.ellipse(0, -30, 16, 24, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.roundRect(-13, -46, 26, 38, [4, 4, 12, 12]);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fff7f9';
+          ctx.fillRect(-7, -47, 3, 22);
+          ctx.fillRect(-1.5, -47, 3, 22);
+          ctx.fillRect(4, -47, 3, 22);
+        }
+      } else if (d.kind === 'flower') {
+        ctx.rotate(Math.sin(timeSec * 1.6 + d.x) * 0.06);
+        ctx.fillStyle = d.color;
+        for (let p = 0; p < 6; p++) {
+          const a = (p / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * d.r * 0.55, Math.sin(a) * d.r * 0.55, d.r * 0.44, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#fff3b0';
+        ctx.beginPath();
+        ctx.arc(0, 0, d.r * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'mint') {
+        ctx.rotate(d.angle);
+        ctx.fillStyle = '#52b788';
+        ctx.beginPath();
+        ctx.ellipse(-9, 0, 13, 7, -0.35, 0, Math.PI * 2);
+        ctx.ellipse(9, 2, 12, 6.5, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#95d5b2';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(-18, -3);
+        ctx.lineTo(0, 1);
+        ctx.lineTo(17, 4);
+        ctx.stroke();
+      } else if (d.kind === 'ribbon') {
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(-26, -18, -28, 4);
+        ctx.quadraticCurveTo(-24, 18, 0, 4);
+        ctx.quadraticCurveTo(24, 18, 28, 4);
+        ctx.quadraticCurveTo(26, -18, 0, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 2, 6, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d.kind === 'sugar') {
+        const s = d.r * (1 - d.melt * 0.35);
+        const rad = 3 + d.melt * 8;
+        ctx.fillStyle = 'rgba(180, 210, 235, 0.3)';
+        ctx.beginPath();
+        ctx.ellipse(2, 4, s * 1.1, s * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dce8f2';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(-s, -s * 0.85, s * 2, s * 1.7, rad);
+        ctx.fill();
+        ctx.stroke();
+      } else if (d.kind === 'bead') {
+        ctx.fillStyle = d.color;
+        ctx.globalAlpha = 0.84;
+        ctx.beginPath();
+        ctx.arc(0, 0, d.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-d.r * 0.32, -d.r * 0.32, d.r * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (d.wetness > 0.1 && d.kind !== 'doily') {
+        ctx.fillStyle = `rgba(255, 255, 255, ${d.wetness * 0.48})`;
+        ctx.beginPath();
+        ctx.ellipse(-4, -5, 6, 3, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawPlates() {
+    for (const p of PLATES) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+
+      ctx.fillStyle = 'rgba(165, 125, 145, 0.15)';
+      ctx.beginPath();
+      ctx.ellipse(5, 11, p.rx + 4, p.ry + 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (p.type === 'frill') {
+        ctx.fillStyle = p.tint;
+        ctx.strokeStyle = p.rim;
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        const waves = 24;
+        for (let i = 0; i <= waves * 4; i++) {
+          const a = (i / (waves * 4)) * Math.PI * 2;
+          const bump = Math.sin(a * waves) * 4.5;
+          const px = Math.cos(a) * (p.rx + bump);
+          const py = Math.sin(a) * (p.ry + bump * 0.8);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.tint;
+        ctx.strokeStyle = p.rim;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(215, 200, 215, 0.42)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, p.rx * 0.76, p.ry * 0.74, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, p.rx * 0.88, p.ry * 0.86, 0, Math.PI * 1.12, Math.PI * 1.52);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // 描画：(A) 色の層と新色誕生ジュエルが見える虹色の水たまり
+  // =========================================================
+  function drawRainbowPuddle(timeSec) {
+    const rx = puddle.baseRx + puddle.growRx;
+    const ry = puddle.baseRy + puddle.growRy;
+
+    ctx.save();
+
+    // ベース透明水層
+    ctx.fillStyle = 'rgba(135, 205, 245, 0.26)';
+    ctx.beginPath();
+    drawWavyEllipsePath(ctx, puddle.cx, puddle.cy + 4, rx + 8, ry + 5, 8, timeSec * 1.15, 5);
+    ctx.fill();
+
+    // 混ざり合ってできた虹色グラデーション＆色層（紫・緑・オレンジ・ピンク等の層がはっきり重なる）
+    for (let i = 0; i < puddle.layers.length; i++) {
+      const layer = puddle.layers[i];
+      const lrx = rx * layer.rxRatio;
+      const lry = ry * layer.ryRatio;
+      const lx = puddle.cx + layer.ox * (rx / 380);
+      const ly = puddle.cy + layer.oy;
+
+      if (layer.isRainbow) {
+        const rGrad = ctx.createLinearGradient(lx - lrx, ly, lx + lrx, ly);
+        rGrad.addColorStop(0, 'rgba(255, 85, 155, 0.55)');
+        rGrad.addColorStop(0.25, 'rgba(255, 195, 45, 0.55)');
+        rGrad.addColorStop(0.5, 'rgba(55, 225, 145, 0.55)');
+        rGrad.addColorStop(0.75, 'rgba(55, 175, 255, 0.55)');
+        rGrad.addColorStop(1, 'rgba(180, 85, 255, 0.58)');
+        ctx.fillStyle = rGrad;
+      } else {
+        ctx.fillStyle = rgbStr(layer.color, i === 0 ? 0.5 : 0.48);
+      }
+
+      ctx.beginPath();
+      drawWavyEllipsePath(
+        ctx,
+        lx,
+        ly,
+        lrx,
+        lry,
+        layer.lobes,
+        timeSec * 1.4 + layer.phase,
+        4.5 + (i % 3) * 2
+      );
+      ctx.fill();
+
+      ctx.strokeStyle = layer.isRainbow ? 'rgba(255,255,255,0.65)' : rgbStr(layer.color, 0.62);
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+
+    // 水面の光の揺らぎ
+    ctx.save();
+    ctx.beginPath();
+    drawWavyEllipsePath(ctx, puddle.cx, puddle.cy, rx, ry, 8, timeSec * 1.15, 5);
+    ctx.clip();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.lineWidth = 2.2;
+    for (let k = -3; k <= 3; k++) {
+      ctx.beginPath();
+      for (let x = puddle.cx - rx; x <= puddle.cx + rx; x += 18) {
+        const waveY =
+          puddle.cy +
+          k * 16 +
+          Math.sin(x * 0.028 + timeSec * 2.2 + k) * 7 +
+          Math.cos(x * 0.015 - timeSec * 1.5) * 5;
+        if (x === puddle.cx - rx) ctx.moveTo(x, waveY);
+        else ctx.lineTo(x, waveY);
+      }
+      ctx.stroke();
+    }
+
+    for (const rp of puddle.ripples) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${rp.alpha})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 水たまりのぷっくりハイライト
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.84)';
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.ellipse(puddle.cx - rx * 0.18, puddle.cy - ry * 0.58, rx * 0.54, ry * 0.22, -0.04, Math.PI * 1.08, Math.PI * 1.88);
+    ctx.stroke();
+
+    // 混色で新しく生まれた色（紫・緑・ターコイズ・オレンジ等）が水たまり下に大きくキラキラ並ぶ
+    if (puddle.mixedJewels.length > 0) {
+      const count = puddle.mixedJewels.length;
+      const spacing = 30;
+      const startX = puddle.cx - ((count - 1) * spacing) * 0.5;
+      const py = 828;
+
+      for (let i = 0; i < count; i++) {
+        const jw = puddle.mixedJewels[i];
+        const gx = startX + i * spacing;
+        const popScale = 1 + jw.pop * 0.55 + Math.sin(timeSec * 3.2 + i) * 0.08;
+        const jr = 10.5 * popScale;
+
+        // しずく型宝石
+        ctx.fillStyle = rgbStr(jw, 0.96);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(gx, py - jr * 1.25);
+        ctx.quadraticCurveTo(gx + jr * 1.15, py + jr * 0.1, gx, py + jr);
+        ctx.quadraticCurveTo(gx - jr * 1.15, py + jr * 0.1, gx, py - jr * 1.25);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.beginPath();
+        ctx.arc(gx - jr * 0.26, py - jr * 0.1, jr * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawWavyEllipsePath(context, cx, cy, rx, ry, lobes, phase, amp) {
+    const steps = 48;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const w = Math.sin(a * lobes + phase) * amp + Math.cos(a * (lobes - 2) - phase * 0.7) * (amp * 0.5);
+      const px = cx + Math.cos(a) * (rx + w);
+      const py = cy + Math.sin(a) * (ry + w * 0.42);
+      if (i === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.closePath();
+  }
+
+  // =========================================================
+  // 描画：キャンディ4段階とくっついた粘着マーブルブリッジ
+  // =========================================================
+  function drawCandyClustersAndBridges(timeSec) {
+    for (const cluster of currentClusters) {
+      if (cluster.members.length < 2) continue;
+      const mem = cluster.members;
+      for (let i = 0; i < mem.length; i++) {
+        for (let j = i + 1; j < mem.length; j++) {
+          const a = mem[i];
+          const b = mem[j];
+          const dist = Math.hypot(a.x - b.x, a.y - b.y);
+          const maxBridge = (a.r + b.r) * 1.62 + 30;
+          if (dist < maxBridge) {
+            const strength = Math.min(1, ((a.melt + b.melt) * 0.5 - 0.38) * 2.5);
+            const thick = Math.max(11, Math.min(a.r, b.r) * (0.8 + strength * 0.55) * (1 - dist / (maxBridge * 1.38)));
+            const midMixed = vividCandyMix(a.color, b.color, 0.5);
+
+            const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+            grad.addColorStop(0, rgbStr(a.color, 0.9));
+            grad.addColorStop(0.5, rgbStr(midMixed, 0.95));
+            grad.addColorStop(1, rgbStr(b.color, 0.9));
+
+            ctx.strokeStyle = grad;
+            ctx.lineCap = 'round';
+            ctx.lineWidth = thick * 2;
+            ctx.beginPath();
+            const midX = (a.x + b.x) * 0.5;
+            const midY = (a.y + b.y) * 0.5 + Math.sin(timeSec * 3.2 + a.id) * 4 + 4;
+            ctx.moveTo(a.x, a.y);
+            ctx.quadraticCurveTo(midX, midY, b.x, b.y);
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+            ctx.lineWidth = Math.max(2.5, thick * 0.35);
+            ctx.beginPath();
+            ctx.moveTo(a.x - 3, a.y - thick * 0.36);
+            ctx.quadraticCurveTo(midX, midY - thick * 0.36, b.x - 3, b.y - thick * 0.36);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+  }
+
+  function drawSingleCandy(c, timeSec) {
+    if (c.spawnAnim <= 0) return;
+
+    const popScale = c.spawnAnim < 1 ? Math.sin(c.spawnAnim * Math.PI * 0.75) * 1.12 : 1;
+
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(popScale, popScale);
+
+    const m = c.melt;
+
+    // 段階2以降：足元にじわーっと広がる鮮やかな色水だまり
+    if (m > 0.08) {
+      const puddleR = c.r * (1.08 + m * 0.75);
+      ctx.fillStyle = rgbStr(c.color, 0.32 + m * 0.36);
+      ctx.beginPath();
+      drawWavyEllipsePath(ctx, 0, m * 6, puddleR, puddleR * 0.78, 6, timeSec * 2.4 + c.wobblePhase, 3 + m * 6);
+      ctx.fill();
+    }
+
+    // 落ち影
+    ctx.fillStyle = `rgba(140, 95, 115, ${0.22 * (1 - m * 0.65)})`;
+    ctx.beginPath();
+    ctx.ellipse(2, 5 * (1 - m * 0.5), c.r * 0.96, c.r * 0.82, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.scale(1 + m * 0.14, 1 - m * 0.25);
+
+    ctx.beginPath();
+    drawCandyBodyPath(ctx, c, timeSec);
+    ctx.closePath();
+
+    const bodyGrad = ctx.createRadialGradient(-c.r * 0.28, -c.r * 0.3, c.r * 0.1, 0, 0, c.r * 1.15);
+    if (m < 0.45) {
+      bodyGrad.addColorStop(0, c.light);
+      bodyGrad.addColorStop(0.45, rgbStr(c.color, 0.98));
+      bodyGrad.addColorStop(1, rgbStr(vividCandyMix(c.color, { r: 95, g: 35, b: 85 }, 0.2), 0.96));
+    } else {
+      bodyGrad.addColorStop(0, rgbStr(vividCandyMix(c.color, { r: 255, g: 255, b: 255 }, 0.32), 0.94));
+      bodyGrad.addColorStop(0.6, rgbStr(c.color, 0.9));
+      bodyGrad.addColorStop(1, rgbStr(c.color, 0.8));
+    }
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    drawCandyPattern(ctx, c, timeSec);
+    ctx.restore();
+
+    if (m < 0.72) {
+      ctx.strokeStyle = rgbStr(vividCandyMix(c.color, { r: 90, g: 30, b: 65 }, 0.3), (1 - m * 1.3) * 0.65);
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // ツヤツヤ光沢
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.88 - m * 0.2})`;
+    ctx.beginPath();
+    const hlShift = Math.sin(timeSec * 2.6 + c.wobblePhase) * (m * 4.5);
+    ctx.ellipse(-c.r * 0.3 + hlShift, -c.r * 0.32, c.r * (0.35 + m * 0.14), c.r * (0.18 - m * 0.03), -0.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
+    ctx.beginPath();
+    ctx.arc(-c.r * 0.05 - hlShift, -c.r * 0.48, c.r * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const b of c.bubbles) {
+      const br = b.r * Math.sin(b.life * Math.PI);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(b.ox, b.oy, Math.max(0.5, br), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawCandyBodyPath(context, c, timeSec) {
+    const m = c.melt;
+    const steps = 36;
+    const r = c.r * (1 - m * 0.05);
+
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2 + c.rotation;
+      let shapeR = r;
+
+      if (m < 0.82) {
+        const crisp = 1 - m / 0.82;
+        if (c.shape === 'star') {
+          shapeR += Math.cos((a - c.rotation) * 5) * (r * 0.2 * crisp);
+        } else if (c.shape === 'heart') {
+          const ha = a - c.rotation;
+          shapeR += r * (Math.sin(ha) * 0.12 - Math.cos(2 * ha) * 0.12) * crisp;
+        } else if (c.shape === 'gem') {
+          shapeR += Math.cos((a - c.rotation) * 6) * (r * 0.08 * crisp);
+        }
+      }
+
+      const meltWobble =
+        (Math.sin(a * 4 + timeSec * 2.8 + c.wobblePhase) * 0.12 +
+         Math.cos(a * 3 - timeSec * 2.0 + c.id) * 0.08) *
+        r * Math.min(1, m * 1.5);
+
+      const rad = shapeR + meltWobble;
+      const px = Math.cos(a - c.rotation) * rad;
+      const py = Math.sin(a - c.rotation) * rad;
+      if (i === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+  }
+
+  function drawCandyPattern(context, c, timeSec) {
+    const m = c.melt;
+    const r = c.r;
+
+    if (m < 0.58) {
+      const alpha = (1 - m / 0.6) * 0.7;
+      context.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+
+      if (c.shape === 'swirl') {
+        context.lineWidth = Math.max(3, r * 0.18);
+        context.lineCap = 'round';
+        for (let arm = 0; arm < 3; arm++) {
+          context.beginPath();
+          const baseA = c.rotation + (arm * Math.PI * 2) / 3 + m * 0.9;
+          for (let t = 0; t <= 1; t += 0.1) {
+            const ang = baseA + t * 1.9 + Math.sin(t * 4 + timeSec * 2) * m * 0.5;
+            const dist = t * r * 1.05;
+            if (t === 0) context.moveTo(Math.cos(ang) * dist, Math.sin(ang) * dist);
+            else context.lineTo(Math.cos(ang) * dist, Math.sin(ang) * dist);
+          }
+          context.stroke();
+        }
+      } else if (c.shape === 'stripe') {
+        context.lineWidth = Math.max(3.5, r * 0.2);
+        for (let k = -2; k <= 2; k += 2) {
+          context.beginPath();
+          const offset = k * r * 0.34;
+          context.moveTo(-r * 1.2, offset - r * 0.3);
+          context.quadraticCurveTo(0, offset + Math.sin(timeSec * 3 + k) * m * 12, r * 1.2, offset + r * 0.3);
+          context.stroke();
+        }
+      } else if (c.shape === 'gem') {
+        context.lineWidth = 2;
+        context.beginPath();
+        context.arc(0, 0, r * 0.52, 0, Math.PI * 2);
+        context.stroke();
+      }
+    }
+
+    // 混ざった色（紫・緑・オレンジ等）が渦を巻くマーブル模様
+    if (c.swirlColors.length > 1 || m >= 0.4) {
+      for (let i = 0; i < c.swirlColors.length; i++) {
+        const sc = c.swirlColors[i];
+        context.strokeStyle = rgbStr(sc, 0.65);
+        context.lineWidth = r * 0.34;
+        context.lineCap = 'round';
+        context.beginPath();
+        const a0 = timeSec * 0.8 + i * 2.0 + c.wobblePhase;
+        context.arc(
+          Math.cos(a0) * r * 0.18,
+          Math.sin(a0) * r * 0.18,
+          r * (0.34 + (i % 2) * 0.24),
+          a0,
+          a0 + 2.3
+        );
+        context.stroke();
+      }
+    }
+  }
+
+  // =========================================================
+  // 修正点1の描画：右側の細く明るいコレクションリボン棚（塊が1つずつ目に見えて溜まる）
+  // =========================================================
+  function drawCollectionStrip(timeSec) {
+    const { x, y, w, h } = COLLECTION_STRIP;
+
+    ctx.save();
+    // 明るく華やかなパステルイエロー＆ピンクの細いガラスリボン棚（空でも重たく見えず可愛い飾り枠）
+    const bgGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+    bgGrad.addColorStop(0, 'rgba(255, 253, 242, 0.94)');
+    bgGrad.addColorStop(0.5, 'rgba(255, 246, 250, 0.94)');
+    bgGrad.addColorStop(1, 'rgba(244, 252, 255, 0.94)');
+
+    ctx.fillStyle = bgGrad;
+    ctx.strokeStyle = '#ffb3c6';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 32);
+    ctx.fill();
+    ctx.stroke();
+
+    // 内側の明るいドット＆小さな丸皿ガイド（ここに1個ずつ溜まるのが直感で分かる淡いトレイ窪み）
+    for (let i = 0; i < 9; i++) {
+      const slot = getCollectionSlotPos(i);
+      ctx.fillStyle = 'rgba(255, 224, 236, 0.42)';
+      ctx.strokeStyle = 'rgba(255, 185, 210, 0.55)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(slot.x, slot.y, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 上部アイコン（ベタベタ塊が溜まると次のキャンディがぷっくり大きくなる絵図・文字なし）
+    const scalePreview = getCandySizeMultiplier();
+    ctx.save();
+    ctx.translate(x + w * 0.5, y + 58);
+
+    // ぷっくり成長キャンディアイコン
+    const pr = Math.min(28, 15 * scalePreview);
+    const pGrad = ctx.createRadialGradient(-pr * 0.3, -pr * 0.3, 2, 0, 0, pr);
+    pGrad.addColorStop(0, '#fff0a8');
+    pGrad.addColorStop(0.5, '#ff5d9e');
+    pGrad.addColorStop(1, '#8338ec');
+    ctx.fillStyle = pGrad;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, pr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.ellipse(-pr * 0.3, -pr * 0.32, pr * 0.34, pr * 0.17, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 1つずつ溜まったベタベタ塊コレクションの描画（マーブル色＆ぷるぷる弾力）
+    for (let i = 0; i < blobCollection.length; i++) {
+      const b = blobCollection[i];
+      const bounceScale = 1 + Math.sin(b.bounce * Math.PI * 3) * b.bounce * 0.35;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.scale(bounceScale, bounceScale > 0.7 ? 1 / Math.sqrt(bounceScale) : 1);
+      drawMarbleBlobGraphic(ctx, 0, 0, b.size, b.colors, b.lobes, timeSec + b.wobble);
+      ctx.restore();
+    }
+
+    // 今まさに皿からリボン棚へ飛んでいる塊（キラキラの尾を引いて視覚的に注目させる）
+    for (const fb of flyingBlobs) {
+      ctx.strokeStyle = rgbStr(fb.colors[0], 0.45);
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(fb.sx * 0.25 + fb.x * 0.75, fb.sy * 0.25 + fb.y * 0.75);
+      ctx.lineTo(fb.x, fb.y);
+      ctx.stroke();
+
+      drawMarbleBlobGraphic(ctx, fb.x, fb.y, fb.size * 1.18, fb.colors, fb.lobes, timeSec + fb.wobble);
+    }
+
+    ctx.restore();
+  }
+
+  function drawMarbleBlobGraphic(context, x, y, size, colors, lobes, phase) {
+    context.save();
+    context.translate(x, y);
+
+    context.fillStyle = 'rgba(150, 105, 130, 0.22)';
+    context.beginPath();
+    context.ellipse(2, 5, size * 1.04, size * 0.78, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    context.beginPath();
+    const steps = 32;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const idx = Math.floor((i / steps) * lobes.length) % lobes.length;
+      const nextIdx = (idx + 1) % lobes.length;
+      const frac = ((i / steps) * lobes.length) % 1;
+      const lobeVal = lobes[idx] * (1 - frac) + lobes[nextIdx] * frac;
+      const breath = Math.sin(a * 3 + phase * 2.4) * 0.065;
+      const rad = size * (lobeVal + breath);
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad * 0.85;
+      if (i === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.closePath();
+
+    const baseCol = colors[0] || { r: 255, g: 110, b: 175 };
+    context.fillStyle = rgbStr(baseCol, 0.95);
+    context.fill();
+
+    context.save();
+    context.clip();
+    for (let c = 1; c < colors.length; c++) {
+      context.fillStyle = rgbStr(colors[c], 0.82);
+      context.beginPath();
+      const ang = phase * 0.55 + c * 2.1;
+      context.ellipse(
+        Math.cos(ang) * size * 0.28,
+        Math.sin(ang) * size * 0.22,
+        size * 0.72,
+        size * 0.44,
+        ang,
+        0,
+        Math.PI * 2
+      );
+      context.fill();
+    }
+    context.restore();
+
+    context.strokeStyle = '#ffffff';
+    context.lineWidth = 1.8;
+    context.stroke();
+
+    context.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    context.beginPath();
+    context.ellipse(-size * 0.28, -size * 0.26, size * 0.35, size * 0.17, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    context.restore();
+  }
+
+  // =========================================================
+  // 修正点3の描画：左の水道具4種を大きく描き、台座の絵と待機アニメでも「水の出方の違い」がひと目で分かる！
+  // =========================================================
+  function drawToolTrayAndTools(timeSec) {
+    ctx.save();
+    // 大きく見やすい道具トレイ
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+    ctx.strokeStyle = '#a2d2ff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(16, 102, 192, 728, 34);
+    ctx.fill();
+    ctx.stroke();
+
+    // 各道具の大型ホーム台座＋「どう水が出るか」を表す絵アイコン（文字なしビジュアル記号）
+    for (const tool of TOOLS) {
+      const isSelected = selectedTool === tool;
+      ctx.save();
+      ctx.translate(tool.homeX, tool.homeY);
+
+      ctx.fillStyle = isSelected ? 'rgba(168, 220, 255, 0.5)' : 'rgba(240, 248, 255, 0.8)';
+      ctx.strokeStyle = isSelected ? tool.ringColor : 'rgba(175, 212, 245, 0.8)';
+      ctx.lineWidth = isSelected ? 4.5 : 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 台座の右下に「水の出方・強さ・広さ」が絵で分かるバッジを描く
+      drawToolEffectBadge(ctx, 50, 44, tool.id, timeSec);
+
+      ctx.restore();
+    }
+    ctx.restore();
+
+    for (const tool of TOOLS) {
+      if (tool !== selectedTool) drawSingleTool(tool, timeSec, false);
+    }
+    drawSingleTool(selectedTool, timeSec, pointerDown);
+  }
+
+  // 文字を使わず「シャワー線」「ドバッ大水玉」「ふわっ広範囲霧」「太い直撃ビーム」を絵で表すミニバッジ
+  function drawToolEffectBadge(context, bx, by, toolId, timeSec) {
+    context.save();
+    context.translate(bx, by);
+    context.fillStyle = '#ffffff';
+    context.strokeStyle = '#bde0fe';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(0, 0, 21, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+
+    if (toolId === 'wateringCan') {
+      // 3本シャワー線の絵
+      context.strokeStyle = '#ff6b9d';
+      context.lineWidth = 2.4;
+      context.lineCap = 'round';
+      for (let i = -1; i <= 1; i++) {
+        context.beginPath();
+        context.moveTo(i * 4, -9);
+        context.lineTo(i * 8, 9);
+        context.stroke();
+      }
+    } else if (toolId === 'cup') {
+      // ドバッと特大しずく＋波紋の絵（強い一撃）
+      context.fillStyle = '#219ebc';
+      context.beginPath();
+      context.moveTo(0, -11);
+      context.quadraticCurveTo(10, 2, 0, 9);
+      context.quadraticCurveTo(-10, 2, 0, -11);
+      context.fill();
+      context.strokeStyle = '#8ecae6';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.ellipse(0, 10, 12, 4, 0, 0, Math.PI * 2);
+      context.stroke();
+    } else if (toolId === 'mist') {
+      // ふわーっと広く散る霧ドットの絵（超広範囲）
+      context.fillStyle = '#ffb703';
+      const pts = [[-11, -4], [-5, -10], [4, -11], [11, -5], [-12, 5], [0, 0], [12, 6], [-4, 10], [5, 10]];
+      for (let i = 0; i < pts.length; i++) {
+        const pulse = 2.2 + Math.sin(timeSec * 4 + i) * 0.6;
+        context.beginPath();
+        context.arc(pts[i][0], pts[i][1], pulse, 0, Math.PI * 2);
+        context.fill();
+      }
+    } else if (toolId === 'pitcher') {
+      // 太い集中ジェット水流＋氷の絵（一点集中強水流）
+      context.strokeStyle = '#2ec4b6';
+      context.lineWidth = 6.5;
+      context.lineCap = 'round';
+      context.beginPath();
+      context.moveTo(-6, -9);
+      context.lineTo(6, 9);
+      context.stroke();
+      context.fillStyle = '#caf0f8';
+      context.fillRect(-10, -11, 7, 7);
+    }
+    context.restore();
+  }
+
+  function drawSingleTool(tool, timeSec, isPouring) {
+    ctx.save();
+    ctx.translate(tool.x, tool.y);
+
+    // 前回より約1.38倍大きく、形の特徴と中身の動きがくっきり見えるスケール
+    const awayFromHome = Math.hypot(tool.x - tool.homeX, tool.y - tool.homeY) > 38;
+    let tilt = Math.sin(timeSec * 2.2 + tool.homeY) * 0.04;
+    if (isPouring && awayFromHome) {
+      if (tool.id === 'cup') {
+        // コップはバシャバシャと大きく傾いて注ぐ動き
+        tilt = 0.72 + Math.sin(timeSec * 15) * 0.14;
+      } else if (tool.id === 'mist') {
+        // スプレーはシュッシュッと小刻みに前へプッシュする動き
+        tilt = 0.16 + Math.sin(timeSec * 22) * 0.08;
+      } else {
+        tilt = 0.52 + Math.sin(timeSec * 10) * 0.05;
+      }
+    } else if (awayFromHome) {
+      tilt = 0.24;
+    }
+
+    ctx.rotate(tilt);
+    ctx.scale(1.34, 1.34);
+
+    // 道具の影
+    ctx.fillStyle = 'rgba(95, 118, 145, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(3, 36, 38, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (tool.id === 'wateringCan') {
+      // ① 大きなピンクのじょうろ（シャワーハス口つき）
+      ctx.strokeStyle = '#d9386c';
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      ctx.arc(-20, -4, 23, Math.PI * 0.52, Math.PI * 1.68);
+      ctx.stroke();
+
+      // 長い注ぎ口
+      ctx.strokeStyle = '#ff6b9d';
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(16, 6);
+      ctx.lineTo(50, -13);
+      ctx.stroke();
+
+      // 黄色い大きなシャワーハス口（穴も描いてシャワーだとすぐ分かる）
+      ctx.fillStyle = '#ffd166';
+      ctx.strokeStyle = '#f4a261';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(55, -15, 10, 16, 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#bc6c25';
+      for (let h = -2; h <= 2; h++) {
+        ctx.beginPath();
+        ctx.arc(58 + h * 1.2, -15 + h * 4, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // まるっこい胴体
+      ctx.fillStyle = '#ff6b9d';
+      ctx.strokeStyle = '#e0487b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-26, -23, 52, 49, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      // 白いしずく模様＋待機中の先端きらり水滴
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(0, -11);
+      ctx.quadraticCurveTo(10, 2, 0, 11);
+      ctx.quadraticCurveTo(-10, 2, 0, -11);
+      ctx.fill();
+
+      if (!awayFromHome) {
+        const dropY = (timeSec * 18) % 14;
+        ctx.fillStyle = '#72efdd';
+        ctx.beginPath();
+        ctx.arc(60, -4 + dropY, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (tool.id === 'cup') {
+      // ② たっぷり水の入った大きな透明タンブラーコップ（水面がちゃぷちゃぷ揺れる）
+      ctx.fillStyle = 'rgba(220, 247, 255, 0.82)';
+      ctx.strokeStyle = '#219ebc';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-27, -30);
+      ctx.lineTo(27, -30);
+      ctx.lineTo(20, 30);
+      ctx.lineTo(-20, 30);
+      ctx.closePath();
+      ctx.fill();
+
+      // ちゃぷちゃぷ大きく揺れる濃い水塊
+      const wave = Math.sin(timeSec * 5) * 4;
+      ctx.fillStyle = 'rgba(33, 158, 188, 0.82)';
+      ctx.beginPath();
+      ctx.moveTo(-23, -12 + wave);
+      ctx.quadraticCurveTo(0, -17 - wave, 23, -12 - wave);
+      ctx.lineTo(18, 27);
+      ctx.lineTo(-18, 27);
+      ctx.closePath();
+      ctx.fill();
+
+      // フチと光沢
+      ctx.strokeStyle = '#219ebc';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-27, -30);
+      ctx.lineTo(27, -30);
+      ctx.lineTo(20, 30);
+      ctx.lineTo(-20, 30);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-17, -22);
+      ctx.lineTo(-12, 20);
+      ctx.stroke();
+    } else if (tool.id === 'mist') {
+      // ③ 黄色い霧吹きスプレーボトル（トリガーが動いてノズルから霧パフが見える）
+      const squeeze = isPouring ? Math.sin(timeSec * 22) * 3 : Math.sin(timeSec * 3) * 1;
+
+      // ぷっくり三角フラスコ型のスプレーボトル
+      ctx.fillStyle = '#ffd166';
+      ctx.strokeStyle = '#f77f00';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-13, -7);
+      ctx.lineTo(13, -7);
+      ctx.lineTo(26, 24);
+      ctx.quadraticCurveTo(26, 31, 18, 31);
+      ctx.lineTo(-18, 31);
+      ctx.quadraticCurveTo(-26, 31, -26, 24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ボトル内の水透け窓
+      ctx.fillStyle = 'rgba(144, 224, 239, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(-14, 6, 28, 19, 8);
+      ctx.fill();
+
+      // スプレーヘッドと握りトリガー
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#adb5bd';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-12, -30, 32, 17, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // 首と赤オレンジの噴射ノズル
+      ctx.fillStyle = '#ff7b00';
+      ctx.fillRect(-7, -13, 14, 7);
+      ctx.beginPath();
+      ctx.roundRect(19, -27, 11, 11, 3);
+      ctx.fill();
+
+      // 動くトリガーレバー
+      ctx.strokeStyle = '#ff7b00';
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(11, -13);
+      ctx.lineTo(18 - squeeze, 4);
+      ctx.stroke();
+
+      // ノズル先のふわっ霧アイコン（常時うっすら見えてスプレーだと分かる）
+      const puffAlpha = isPouring ? 0.85 : 0.45 + Math.sin(timeSec * 4) * 0.2;
+      ctx.fillStyle = `rgba(160, 232, 255, ${puffAlpha})`;
+      ctx.beginPath();
+      ctx.arc(38, -24, 4.5, 0, Math.PI * 2);
+      ctx.arc(46, -29, 3.5, 0, Math.PI * 2);
+      ctx.arc(46, -18, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (tool.id === 'pitcher') {
+      // ④ 大きな氷がゴロゴロ浮いたガラス水差しピッチャー（鋭い注ぎ口つき）
+      ctx.strokeStyle = '#0096c7';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.arc(-24, 2, 17, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(222, 252, 255, 0.85)';
+      ctx.strokeStyle = '#00b4d8';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(-22, -28);
+      ctx.lineTo(30, -35); // くっきり尖った注ぎ口
+      ctx.lineTo(20, -14);
+      ctx.lineTo(26, 28);
+      ctx.lineTo(-24, 28);
+      ctx.closePath();
+      ctx.fill();
+
+      // キンキンに冷えたエメラルドブルーの氷水
+      ctx.fillStyle = 'rgba(46, 196, 182, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(-20, -8, 42, 33, 9);
+      ctx.fill();
+
+      // ぷかぷか揺れる大きな白い氷キューブ3個
+      const iceBob = Math.sin(timeSec * 3.5) * 2;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.save();
+      ctx.translate(-8, -1 + iceBob);
+      ctx.rotate(0.22);
+      ctx.fillRect(-6, -6, 12, 12);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(8, 5 - iceBob);
+      ctx.rotate(-0.32);
+      ctx.fillRect(-6, -6, 12, 12);
+      ctx.restore();
+
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 描画：流れる色水の川・水道具ごとの水滴＆スプラッシュ・新色誕生ポップ
+  // =========================================================
+  function drawWaterAndColorStreams() {
+    // コップの大スプラッシュ波紋＆霧吹きの霧リング
+    for (const sw of splashWaves) {
+      const alpha = (1 - sw.life);
+      if (sw.kind === 'cupSplash') {
+        ctx.strokeStyle = `rgba(90, 208, 255, ${alpha * 0.8})`;
+        ctx.lineWidth = 4 * alpha + 1.5;
+        ctx.beginPath();
+        ctx.ellipse(sw.x, sw.y, sw.r, sw.r * 0.68, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const grad = ctx.createRadialGradient(sw.x, sw.y, sw.r * 0.1, sw.x, sw.y, sw.r);
+        grad.addColorStop(0, `rgba(210, 246, 255, ${alpha * 0.25})`);
+        grad.addColorStop(1, 'rgba(210, 246, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 皿から皿へ・水たまりへ流れる色水ストリーム（尾を引くぷっくり液滴）
+    for (const s of colorStreams) {
+      ctx.strokeStyle = rgbStr(s.color, 0.65);
+      ctx.lineWidth = s.r * 1.45;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s.prevX, s.prevY);
+      ctx.lineTo(s.x, s.y);
+      ctx.stroke();
+
+      ctx.fillStyle = rgbStr(s.color, 0.9);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.beginPath();
+      ctx.arc(s.x - s.r * 0.28, s.y - s.r * 0.28, s.r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 新しい混色（紫・緑・虹色など）が生まれた瞬間のぷっくり色輪エフェクト
+    for (const mb of mixBursts) {
+      const alpha = 1 - mb.life;
+      if (mb.isRainbow) {
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
+        ctx.lineWidth = 6 * alpha;
+        ctx.beginPath();
+        ctx.arc(mb.x, mb.y, mb.r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rgbStr(mb.color, alpha * 0.92);
+      ctx.lineWidth = 5 * alpha + 1.5;
+      ctx.beginPath();
+      ctx.arc(mb.x, mb.y, mb.r * 0.84, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 道具ごとの特徴ある水滴描画
+    for (const d of waterDrops) {
+      const t = d.progress;
+      const wx = d.x + (d.tx - d.x) * t;
+      const wy = d.y + (d.ty - d.y) * t - Math.sin(t * Math.PI) * d.arcHeight;
+
+      if (d.kind === 'ice') {
+        // 氷粒
+        ctx.fillStyle = 'rgba(235, 253, 255, 0.95)';
+        ctx.strokeStyle = '#48cae4';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(wx - d.r, wy - d.r, d.r * 2, d.r * 2, 3);
+        ctx.fill();
+        ctx.stroke();
+      } else if (d.kind === 'mist') {
+        // 霧粒
+        ctx.fillStyle = 'rgba(185, 238, 255, 0.72)';
+        ctx.beginPath();
+        ctx.arc(wx, wy, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // じょうろシャワー・コップの大水塊・ピッチャー水流
+        ctx.fillStyle = d.kind === 'blob' ? 'rgba(68, 195, 245, 0.84)' : 'rgba(115, 218, 255, 0.82)';
+        ctx.beginPath();
+        ctx.arc(wx, wy, d.r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.beginPath();
+        ctx.arc(wx - d.r * 0.28, wy - d.r * 0.28, d.r * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // キラキラ星
+    for (const sp of sparkles) {
+      const alpha = Math.sin(sp.life * Math.PI);
+      const r = sp.r * (0.6 + alpha * 0.6);
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.95})`;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 1.6);
+      ctx.quadraticCurveTo(r * 0.25, -r * 0.25, r * 1.6, 0);
+      ctx.quadraticCurveTo(r * 0.25, r * 0.25, 0, r * 1.6);
+      ctx.quadraticCurveTo(-r * 0.25, r * 0.25, -r * 1.6, 0);
+      ctx.quadraticCurveTo(-r * 0.25, -r * 0.25, 0, -r * 1.6);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 左上の音オンオフボタン（文字なし）
+  const SOUND_BTN = { x: 64, y: 52, r: 28 };
+  function drawSoundIcon() {
+    ctx.save();
+    ctx.translate(SOUND_BTN.x, SOUND_BTN.y);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.strokeStyle = '#ffb3c6';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, SOUND_BTN.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = soundEnabled ? '#ff6b9d' : '#b8c0c8';
+    ctx.beginPath();
+    ctx.moveTo(-11, -5);
+    ctx.lineTo(-4, -5);
+    ctx.lineTo(4, -12);
+    ctx.lineTo(4, 12);
+    ctx.lineTo(-4, 5);
+    ctx.lineTo(-11, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    if (soundEnabled) {
+      ctx.strokeStyle = '#ff6b9d';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(5, 0, 7, -0.65, 0.65);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5, 0, 12, -0.65, 0.65);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#ff6b9d';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(7, -6);
+      ctx.lineTo(15, 6);
+      ctx.moveTo(15, -6);
+      ctx.lineTo(7, 6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // タッチ＆ポインター入力（精密操作不要・大きめ判定）
+  // =========================================================
+  function toLogicalCoords(clientX, clientY) {
+    const dpr = canvas.width / Math.max(1, window.innerWidth);
+    const px = clientX * dpr;
+    const py = clientY * dpr;
+    return {
+      x: (px - viewOffsetX) / viewScale,
+      y: (py - viewOffsetY) / viewScale
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    initAudio();
+    lastInteractionTime = performance.now();
+
+    const pos = toLogicalCoords(e.clientX, e.clientY);
+    pointerX = pos.x;
+    pointerY = pos.y;
+
+    if (Math.hypot(pos.x - SOUND_BTN.x, pos.y - SOUND_BTN.y) <= SOUND_BTN.r + 10) {
+      soundEnabled = !soundEnabled;
+      if (soundEnabled) playTone(660, 0.12, 0.06);
+      return;
+    }
+
+    // 右の細いリボン棚のベタベタ塊を触るとぷるぷる弾んで楽しい音が鳴る
+    if (pos.x >= COLLECTION_STRIP.x - 8) {
+      for (const b of blobCollection) {
+        if (Math.hypot(pos.x - b.x, pos.y - b.y) < b.size + 22) {
+          b.bounce = 1.0;
+          playSquishTone(310 + Math.random() * 190);
+        }
+      }
+      return;
+    }
+
+    // 左の大きな水道具をタップ／ドラッグで持ち替え（判定半径76pxで5歳児でも確実に触れる）
+    for (const tool of TOOLS) {
+      const distCurrent = Math.hypot(pos.x - tool.x, pos.y - tool.y);
+      const distHome = Math.hypot(pos.x - tool.homeX, pos.y - tool.homeY);
+      if (distCurrent < 76 || distHome < 76) {
+        selectedTool = tool;
+        draggingTool = tool;
+        pointerDown = true;
+        pourBurstTimer = 0;
+        playTone(540, 0.1, 0.055);
+        return;
+      }
+    }
+
+    // キャンディやお皿を直接タップ＆ドラッグしても選択中の水道具がスッと寄ってきて水をかける
+    pointerDown = true;
+    draggingTool = null;
+    pourBurstTimer = 0;
+    emitWaterFromTool(selectedTool, pointerX, pointerY, 0.016);
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    if (!pointerDown) return;
+    lastInteractionTime = performance.now();
+    const pos = toLogicalCoords(e.clientX, e.clientY);
+    pointerX = pos.x;
+    pointerY = pos.y;
+  }, { passive: false });
+
+  function handlePointerUp(e) {
+    if (e) e.preventDefault();
+    pointerDown = false;
+    draggingTool = null;
+  }
+
+  window.addEventListener('pointerup', handlePointerUp, { passive: false });
+  window.addEventListener('pointercancel', handlePointerUp, { passive: false });
+
+  // =========================================================
+  // メインループ
+  // =========================================================
+  let lastTime = performance.now();
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+    lastTime = now;
+    const timeSec = now * 0.001;
+
+    updateCandyStagesAndClusters(dt);
+    updateAmbientWorld(dt, now);
+    updateParticles(dt);
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. テーブルと22個の飾り・4枚のお皿
+    drawTableBackground();
+    drawTableDecors(timeSec);
+    drawPlates();
+
+    // 2. お皿やテーブルクロスに残る色水のにじみ・混色の川
+    ctx.drawImage(stainCanvas, 0, 0);
+
+    // 3. (A) 混色層と新色ジュエルが増える虹色の水たまり
+    drawRainbowPuddle(timeSec);
+
+    // 4. くっついたキャンディのマーブル粘着ブリッジ＆24個のキャンディ
+    drawCandyClustersAndBridges(timeSec);
+    for (const c of candies) {
+      drawSingleCandy(c, timeSec);
+    }
+
+    // 5. 皿をまたいで流れる色水・道具別スプラッシュ・新色ポップ・キラキラ
+    drawWaterAndColorStreams();
+
+    // 6. (B) 右側の細く明るいベタベタ塊コレクションリボン棚
+    drawCollectionStrip(timeSec);
+
+    // 7. 左側の大きくて違いが分かる4種の水道具とサウンドアイコン
+    drawToolTrayAndTools(timeSec);
+    drawSoundIcon();
+
+    ctx.restore();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
