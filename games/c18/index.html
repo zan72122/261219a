@@ -1,0 +1,2862 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>のっぺらぼうに なるまえに</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fdf3dc;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  // =========================================================
+  // キャンバス設定 (論理座標 1280 x 900 : iPad Pro 横画面比率)
+  // =========================================================
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+  const LOGICAL_W = 1280;
+  const LOGICAL_H = 900;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resizeCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    const sx = canvas.width / LOGICAL_W;
+    const sy = canvas.height / LOGICAL_H;
+    viewScale = Math.min(sx, sy);
+    viewOffsetX = (canvas.width - LOGICAL_W * viewScale) * 0.5;
+    viewOffsetY = (canvas.height - LOGICAL_H * viewScale) * 0.5;
+  }
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  // =========================================================
+  // WebAudio 優しい効果音シンセサイザー (小さく丸い音)
+  // =========================================================
+  let audioCtx = null;
+  let masterGain = null;
+
+  function initAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.055;
+      masterGain.connect(audioCtx.destination);
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, endFreq, duration, type = "sine", delay = 0, vol = 1.0) {
+    if (!audioCtx || !masterGain) return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
+    }
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.6 * vol, now + Math.min(0.02, duration * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  const SFX = {
+    grab() {
+      playTone(430, 590, 0.08, "sine", 0, 0.7);
+    },
+    paste(combo = 0) {
+      const base = 523.25 * Math.pow(1.06, combo % 5);
+      playTone(base, base * 1.02, 0.10, "triangle", 0, 0.85);
+      playTone(base * 1.25, base * 1.26, 0.12, "sine", 0.045, 0.75);
+      playTone(base * 1.5, base * 1.52, 0.15, "sine", 0.09, 0.7);
+    },
+    wobble() {
+      playTone(395, 435, 0.06, "sine", 0, 0.32);
+      playTone(435, 385, 0.06, "sine", 0.065, 0.32);
+    },
+    popOff() {
+      playTone(530, 315, 0.13, "sine", 0, 0.52);
+      playTone(345, 455, 0.09, "triangle", 0.08, 0.38);
+    },
+    nopperabou() {
+      [523.25, 587.33, 659.25, 783.99].forEach((f, i) => {
+        playTone(f, f * 0.995, 0.42, "sine", i * 0.10, 0.48);
+      });
+    },
+    shutter() {
+      playTone(900, 640, 0.05, "triangle", 0, 0.58);
+      playTone(784, 784, 0.12, "sine", 0.055, 0.62);
+      playTone(1046.5, 1046.5, 0.20, "sine", 0.11, 0.62);
+    },
+    collect() {
+      [659.25, 880, 1174.66].forEach((f, i) => {
+        playTone(f, f, 0.15, "sine", i * 0.06, 0.62);
+      });
+    },
+    stageChange() {
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+        playTone(f, f, 0.26, "triangle", i * 0.08, 0.62);
+      });
+    }
+  };
+
+  // =========================================================
+  // ゲーム定数・データ定義
+  // =========================================================
+  // 左の細い写真帯(x:10..106)を除いた広い部屋の中央に大きな顔を配置
+  const FACE_CX = 670;
+  const FACE_CY = 435;
+  const FACE_R = 178;
+
+  // 時間帯ステージ（5段階：貼り付け4回ごとにテンポよく進行！窓の光と部屋色が明確に変化）
+  const STEPS_PER_STAGE = 4;
+  const STAGES = [
+    {
+      id: 0, // 朝：爽やかなクリーム色の明るい朝部屋と柔らかな白い朝日の光線
+      minPastes: 0,
+      wallTop: "#fffbe8",
+      wallBot: "#f7e8c3",
+      floorCol: "#e8c391",
+      trimCol: "#c99665",
+      skyTop: "#7fd8ff",
+      skyBot: "#dff8ff",
+      beamCol: "rgba(255, 252, 220, 0.34)",
+      ambientTint: "rgba(255, 255, 240, 0.0)",
+      escapeSpeed: 1.0,
+      decayRate: 0.95,
+      targetItems: 8,
+      sleepy: false,
+      lampOn: false
+    },
+    {
+      id: 1, // 昼：眩しい青空と強い日差し、パーツが速く元気に逃げる
+      minPastes: 4,
+      wallTop: "#ffffff",
+      wallBot: "#ffefb8",
+      floorCol: "#f0c47d",
+      trimCol: "#d19a58",
+      skyTop: "#1da1f2",
+      skyBot: "#9be2ff",
+      beamCol: "rgba(255, 248, 165, 0.44)",
+      ambientTint: "rgba(255, 242, 160, 0.10)",
+      escapeSpeed: 1.65,
+      decayRate: 1.32,
+      targetItems: 9,
+      sleepy: false,
+      lampOn: false
+    },
+    {
+      id: 2, // 夕方：真っ赤な夕焼け空とオレンジ色に染まる部屋、代用品がたくさん増える
+      minPastes: 8,
+      wallTop: "#ffc996",
+      wallBot: "#ee966b",
+      floorCol: "#c97d55",
+      trimCol: "#9e5838",
+      skyTop: "#d63031",
+      skyBot: "#ff9f43",
+      beamCol: "rgba(255, 135, 65, 0.42)",
+      ambientTint: "rgba(255, 110, 45, 0.18)",
+      escapeSpeed: 1.35,
+      decayRate: 1.2,
+      targetItems: 13,
+      sleepy: false,
+      lampOn: true
+    },
+    {
+      id: 3, // 夜：深い紺色の星空と青紫の部屋＋温かいランプの光、眠そうでも代用品で起き続ける
+      minPastes: 12,
+      wallTop: "#4b5287",
+      wallBot: "#343966",
+      floorCol: "#4a4363",
+      trimCol: "#362f4b",
+      skyTop: "#0b102e",
+      skyBot: "#24316b",
+      beamCol: "rgba(150, 185, 255, 0.24)",
+      ambientTint: "rgba(18, 22, 65, 0.26)",
+      escapeSpeed: 1.25,
+      decayRate: 1.22,
+      targetItems: 11,
+      sleepy: true,
+      lampOn: true
+    },
+    {
+      id: 4, // にじのあさ：パステルピンク＆虹の光が差し込むお祝いモード
+      minPastes: 16,
+      wallTop: "#ffe6f5",
+      wallBot: "#dfd9ff",
+      floorCol: "#e6bfe0",
+      trimCol: "#bc93bd",
+      skyTop: "#ff85c0",
+      skyBot: "#85e3ff",
+      beamCol: "rgba(255, 215, 245, 0.42)",
+      ambientTint: "rgba(255, 195, 240, 0.08)",
+      escapeSpeed: 1.45,
+      decayRate: 1.2,
+      targetItems: 14,
+      sleepy: false,
+      lampOn: false
+    }
+  ];
+
+  // 逃げる顔のパーツ 6種類（8スロット）
+  const FACE_SLOTS = [
+    { id: "leftBrow",   partType: "browL", rx: -68,  ry: -86, baseLife: 15 },
+    { id: "rightBrow",  partType: "browR", rx:  68,  ry: -86, baseLife: 16 },
+    { id: "leftEye",    partType: "eyeL",  rx: -66,  ry: -32, baseLife: 12 },
+    { id: "rightEye",   partType: "eyeR",  rx:  66,  ry: -32, baseLife: 13 },
+    { id: "nose",       partType: "nose",  rx:   0,  ry:  14, baseLife: 14 },
+    { id: "mouth",      partType: "mouth", rx:   0,  ry:  76, baseLife: 17 },
+    { id: "leftCheek",  partType: "cheek", rx: -112, ry:  34, baseLife: 19 },
+    { id: "rightCheek", partType: "cheek", rx:  112, ry:  34, baseLife: 20 }
+  ];
+
+  // 代用品 15種類（コレクションが増えるほど新しい代用品がどんどん解禁される）
+  const SUBSTITUTE_DEFS = [
+    { id: "button",     color: "#ff5c6c", unlockAt: 0 },
+    { id: "banana",     color: "#ffd93d", unlockAt: 0 },
+    { id: "egg",        color: "#fff8e7", unlockAt: 0 },
+    { id: "sock",       color: "#ff7b54", unlockAt: 0 },
+    { id: "donut",      color: "#ff85b3", unlockAt: 0 },
+    { id: "strawberry", color: "#ff4757", unlockAt: 0 },
+    { id: "starCookie", color: "#f7b731", unlockAt: 1 },
+    { id: "crayon",     color: "#45aaf2", unlockAt: 2 },
+    { id: "ribbon",     color: "#a55eea", unlockAt: 3 },
+    { id: "spoon",      color: "#d1d8e0", unlockAt: 4 },
+    { id: "wiener",     color: "#eb5e55", unlockAt: 5 },
+    { id: "sunflower",  color: "#fed330", unlockAt: 6 },
+    { id: "miniCar",    color: "#2bcbba", unlockAt: 7 },
+    { id: "duck",       color: "#ffe66d", unlockAt: 9 },
+    { id: "miniClock",  color: "#70a1ff", unlockAt: 11 }
+  ];
+
+  // UIレイアウト座標（細く明るく端に寄せた設計）
+  const PHOTO_STRIP = { x: 10, y: 10, w: 96, h: 880 };
+  const CAM_BTN = { x: 18, y: 18, w: 80, h: 56 };
+  const SUB_BAR = { x: 118, y: 836, w: 1150, h: 54 };
+  const STAGE_BAR = { x: 962, y: 12, w: 306, h: 52 };
+
+  // =========================================================
+  // ゲーム状態
+  // =========================================================
+  let worldTime = 0;
+  let pasteCount = 0;
+  let currentStageIdx = 0;
+  let stageTransitionFlash = 0;
+
+  let awakeEnergy = 1.0;
+  let happyBounce = 0;
+  let nopperabouDim = 0;
+  let nopperabouCooldown = 0;
+  let tutorialVisible = true;
+  let lastAutoPhotoPaste = -10;
+
+  // (a) 左端の細い帯にどんどん溜まる奇妙な顔写真コレクション（最大10枚を一覧表示）
+  const photos = []; // { canvas, tilt, popAnim }
+  let totalPhotosTaken = 0;
+  let zoomedPhoto = null;
+  let shutterFlash = 0;
+  const flyingPhotos = [];
+
+  // (b) 下の細い帯に左から順番に色つきで埋まっていく使った代用品リスト
+  const collectedSubOrder = []; // 使った順に id が入る（空の星枠を並べず左から順に埋まる！）
+  const subPopTimers = {};
+  const flyingSubIcons = [];
+  let unlockedCount = 6;
+
+  // 顔スロットと部屋内アイテム
+  const faceAttached = {};
+  const looseItems = [];
+  const particles = [];
+
+  // ドラッグ操作
+  let dragItem = null;
+  let activePointerId = null;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+
+  // 放置でも動く雲
+  const clouds = [
+    { x: 20, y: 38, s: 0.9, v: 9 },
+    { x: 145, y: 68, s: 0.7, v: 6.5 },
+    { x: 250, y: 30, s: 0.8, v: 8 }
+  ];
+
+  // =========================================================
+  // 初期化・スポーン処理
+  // =========================================================
+  function resetFaceParts() {
+    // 開始直後から1つ2つ外れやすくなっており、すぐに代用品を貼って顔完成→1枚目の写真が溜まる
+    FACE_SLOTS.forEach((slot, idx) => {
+      const quickStart = (slot.id === "leftEye") ? 3.2 : (slot.id === "mouth" ? 6.0 : slot.baseLife + idx * 1.1);
+      faceAttached[slot.id] = {
+        isOriginal: true,
+        kind: slot.partType,
+        life: quickStart,
+        maxLife: slot.baseLife + 4,
+        shake: 0,
+        grace: 1.0,
+        popScale: 1,
+        tilt: 0
+      };
+    });
+  }
+
+  function getUnlockedSubstitutes() {
+    const usedCount = collectedSubOrder.length;
+    return SUBSTITUTE_DEFS.filter(d => usedCount >= d.unlockAt);
+  }
+
+  function randomRoomSpot(avoidCenter = true) {
+    // 左の写真帯(0..115)と下の細い図鑑帯(y > 820)を避けた広い部屋の座標
+    const zones = [
+      { x1: 140, x2: 435, y1: 530, y2: 795 }, // 左床・ちゃぶ台周辺
+      { x1: 895, x2: 1235, y1: 525, y2: 795 }, // 右床・おもちゃ箱周辺
+      { x1: 145, x2: 425, y1: 295, y2: 515 },  // 左中段・本棚前
+      { x1: 900, x2: 1230, y1: 305, y2: 515 }, // 右中段・チェスト周辺
+      { x1: 475, x2: 865, y1: 665, y2: 795 }   // 顔の手前ラグ上
+    ];
+    const z = zones[Math.floor(Math.random() * (avoidCenter ? 4 : zones.length))];
+    return {
+      x: z.x1 + Math.random() * (z.x2 - z.x1),
+      y: z.y1 + Math.random() * (z.y2 - z.y1)
+    };
+  }
+
+  function spawnSubstituteItem(customPos = null, forcedId = null) {
+    const unlocked = getUnlockedSubstitutes();
+    const unused = unlocked.filter(d => !collectedSubOrder.includes(d.id));
+    let picked;
+    if (forcedId) {
+      picked = SUBSTITUTE_DEFS.find(d => d.id === forcedId) || unlocked[0];
+    } else if (unused.length > 0 && Math.random() < 0.62) {
+      // 新しい代用品がどんどん集まる実感を高めるため未収集アイテムを高確率で出現
+      picked = unused[Math.floor(Math.random() * unused.length)];
+    } else {
+      picked = unlocked[Math.floor(Math.random() * unlocked.length)];
+    }
+    const pos = customPos || randomRoomSpot(false);
+    looseItems.push({
+      uid: Math.random().toString(36).slice(2),
+      isOriginal: false,
+      kind: picked.id,
+      x: pos.x,
+      y: pos.y,
+      vx: 0,
+      vy: 0,
+      targetX: pos.x,
+      targetY: pos.y,
+      rot: (Math.random() - 0.5) * 0.45,
+      scale: 0.05,
+      age: 0,
+      hopPhase: Math.random() * Math.PI * 2
+    });
+  }
+
+  function spawnEscapedFacePart(slot, fromX, fromY) {
+    const goLeft = fromX < FACE_CX ? true : (fromX > FACE_CX ? false : Math.random() < 0.5);
+    const tx = goLeft
+      ? 140 + Math.random() * 230
+      : 920 + Math.random() * 295;
+    const ty = 240 + Math.random() * 545;
+    looseItems.push({
+      uid: Math.random().toString(36).slice(2),
+      isOriginal: true,
+      kind: slot.partType,
+      x: fromX,
+      y: fromY,
+      vx: (goLeft ? -1 : 1) * (110 + Math.random() * 60),
+      vy: -120 - Math.random() * 50,
+      targetX: tx,
+      targetY: ty,
+      rot: 0,
+      scale: 1,
+      age: 0,
+      hopPhase: Math.random() * Math.PI * 2
+    });
+  }
+
+  function spawnParticles(x, y, count, palette, style = "star") {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const spd = 55 + Math.random() * 165;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        size: 6 + Math.random() * 9,
+        color: palette[i % palette.length],
+        life: 0.6 + Math.random() * 0.45,
+        maxLife: 1.0,
+        style,
+        rot: Math.random() * Math.PI * 2
+      });
+    }
+  }
+
+  resetFaceParts();
+  for (let i = 0; i < 8; i++) {
+    spawnSubstituteItem();
+  }
+
+  // =========================================================
+  // 写真撮影＆写真帯への蓄積処理
+  // =========================================================
+  function getPhotoSlotCenter(index) {
+    const clamped = Math.min(index, 9);
+    return {
+      x: PHOTO_STRIP.x + PHOTO_STRIP.w * 0.5,
+      y: 124 + clamped * 78
+    };
+  }
+
+  function getSubSlotCenter(index) {
+    const slotStep = (SUB_BAR.w - 64) / SUBSTITUTE_DEFS.length;
+    return {
+      x: SUB_BAR.x + 54 + index * slotStep,
+      y: SUB_BAR.y + SUB_BAR.h * 0.5
+    };
+  }
+
+  function getExpressionTier() {
+    if (totalPhotosTaken >= 7) return 4;
+    if (totalPhotosTaken >= 5) return 3;
+    if (totalPhotosTaken >= 3) return 2;
+    if (totalPhotosTaken >= 1) return 1;
+    return 0;
+  }
+
+  function takeFacePhoto() {
+    const snapCanvas = document.createElement("canvas");
+    snapCanvas.width = 160;
+    snapCanvas.height = 160;
+    const sctx = snapCanvas.getContext("2d");
+
+    // 顔がくっきり大きく映る明るい背景
+    const st = STAGES[currentStageIdx];
+    const grad = sctx.createLinearGradient(0, 0, 0, 160);
+    grad.addColorStop(0, st.skyTop);
+    grad.addColorStop(1, "#fff6df");
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 160, 160);
+
+    // 写真内の顔が大きくはっきり見えるようズーム倍率を0.40に設定
+    sctx.save();
+    sctx.translate(80, 84);
+    sctx.scale(0.40, 0.40);
+    drawCharacterFace(sctx, 0, 0, true);
+    sctx.restore();
+
+    totalPhotosTaken++;
+    shutterFlash = 1.0;
+    SFX.shutter();
+
+    // 新しい写真は一番上のスロット(index 0)へ飛んでいき、既存写真が下へ並ぶ
+    const dest = getPhotoSlotCenter(0);
+    flyingPhotos.push({
+      canvas: snapCanvas,
+      x: FACE_CX,
+      y: FACE_CY,
+      destX: dest.x,
+      destY: dest.y,
+      t: 0,
+      tilt: (Math.random() - 0.5) * 0.12
+    });
+
+    spawnParticles(FACE_CX, FACE_CY - 125, 11, ["#fff275", "#ff8cc6", "#7bf1a8", "#70d6ff"], "star");
+  }
+
+  // =========================================================
+  // パーツと代用品15種の描画
+  // =========================================================
+  function drawOriginalPart(c, kind, x, y, scale = 1, animTime = 0, onFace = true) {
+    c.save();
+    c.translate(x, y);
+    c.scale(scale, scale);
+    c.lineCap = "round";
+    c.lineJoin = "round";
+
+    if (kind === "browL" || kind === "browR") {
+      const dir = kind === "browL" ? -1 : 1;
+      c.strokeStyle = "#5a3d2b";
+      c.lineWidth = 13;
+      c.beginPath();
+      c.moveTo(-26, dir * 5);
+      c.quadraticCurveTo(0, -14, 26, -dir * 3);
+      c.stroke();
+    } else if (kind === "eyeL" || kind === "eyeR") {
+      const blink = onFace && (Math.sin(animTime * 0.9 + (kind === "eyeL" ? 0 : 0.1)) > 0.985);
+      const sleepy = onFace && STAGES[currentStageIdx].sleepy && awakeEnergy < 0.62;
+      if (blink) {
+        c.strokeStyle = "#4a3222";
+        c.lineWidth = 8;
+        c.beginPath();
+        c.arc(0, 4, 22, Math.PI * 1.1, Math.PI * 1.9);
+        c.stroke();
+      } else {
+        c.fillStyle = "#ffffff";
+        c.strokeStyle = "#4a3222";
+        c.lineWidth = 5;
+        c.beginPath();
+        c.arc(0, 0, 27, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        const lookX = Math.sin(animTime * 1.4) * 4;
+        const lookY = Math.cos(animTime * 1.1) * 3;
+        c.fillStyle = "#3b2618";
+        c.beginPath();
+        c.arc(lookX, lookY, 15, 0, Math.PI * 2);
+        c.fill();
+
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.arc(lookX - 5, lookY - 6, 5.5, 0, Math.PI * 2);
+        c.fill();
+        c.beginPath();
+        c.arc(lookX + 5, lookY + 4, 2.5, 0, Math.PI * 2);
+        c.fill();
+
+        if (sleepy) {
+          c.save();
+          c.beginPath();
+          c.arc(0, 0, 27, 0, Math.PI * 2);
+          c.clip();
+          c.fillStyle = "#ffd7b5";
+          const lidH = 26 * (1 - awakeEnergy);
+          c.fillRect(-30, -30, 60, 16 + lidH);
+          c.strokeStyle = "#4a3222";
+          c.lineWidth = 4;
+          c.beginPath();
+          c.moveTo(-28, -14 + lidH);
+          c.lineTo(28, -14 + lidH);
+          c.stroke();
+          c.restore();
+        }
+      }
+    } else if (kind === "nose") {
+      c.fillStyle = "#ffb088";
+      c.strokeStyle = "#5a3d2b";
+      c.lineWidth = 4.5;
+      c.beginPath();
+      c.ellipse(0, 0, 18, 15, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "rgba(255,255,255,0.6)";
+      c.beginPath();
+      c.ellipse(-5, -4, 5, 3.5, -0.3, 0, Math.PI * 2);
+      c.fill();
+    } else if (kind === "mouth") {
+      const laughOpen = 1 + Math.sin(animTime * 5.2) * 0.12;
+      c.fillStyle = "#ff6b7a";
+      c.strokeStyle = "#5a3d2b";
+      c.lineWidth = 5.5;
+      c.beginPath();
+      c.moveTo(-44, -8);
+      c.quadraticCurveTo(0, 46 * laughOpen, 44, -8);
+      c.quadraticCurveTo(0, 2, -44, -8);
+      c.closePath();
+      c.fill();
+      c.stroke();
+
+      c.fillStyle = "#ff9ebb";
+      c.beginPath();
+      c.ellipse(0, 13 * laughOpen, 20, 10 * laughOpen, 0, 0, Math.PI * 2);
+      c.fill();
+    } else if (kind === "cheek") {
+      c.fillStyle = "rgba(255, 132, 156, 0.80)";
+      c.beginPath();
+      c.ellipse(0, 0, 26, 17, 0, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "rgba(255,255,255,0.65)";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(-8, -3);
+      c.lineTo(-2, 4);
+      c.moveTo(3, -3);
+      c.lineTo(9, 4);
+      c.stroke();
+    }
+
+    if (!onFace) {
+      const puff = Math.sin(animTime * 12) * 3;
+      c.strokeStyle = "rgba(120, 185, 255, 0.8)";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(-32, -18 + puff, 5, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    c.restore();
+  }
+
+  function drawSubstituteItem(c, kind, x, y, scale = 1, rot = 0, animTime = 0, slotRole = null) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+
+    let sx = scale;
+    let sy = scale;
+    if (slotRole === "mouth") {
+      const talk = Math.sin(animTime * 6.5) * 0.13;
+      sx *= 1 + talk * 0.6;
+      sy *= 1 - talk * 0.4 + 0.08;
+    } else if (slotRole === "leftEye" || slotRole === "rightEye") {
+      const wink = Math.sin(animTime * 3.2) * 0.07;
+      sx *= 1 + wink;
+      sy *= 1 - wink;
+    }
+    c.scale(sx, sy);
+    c.lineCap = "round";
+    c.lineJoin = "round";
+
+    const pupilShiftX = slotRole ? Math.sin(animTime * 1.8) * 3.5 : 0;
+    const pupilShiftY = slotRole ? Math.cos(animTime * 1.5) * 2.5 : 0;
+
+    switch (kind) {
+      case "button": {
+        c.fillStyle = "#ff5263";
+        c.strokeStyle = "#5a382c";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(0, 0, 30, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.strokeStyle = "#ffc2c8";
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(0, 0, 22, 0, Math.PI * 2);
+        c.stroke();
+        c.fillStyle = "#5a382c";
+        [[-7, -7], [7, -7], [-7, 7], [7, 7]].forEach(([hx, hy]) => {
+          c.beginPath();
+          c.arc(hx + pupilShiftX * 0.4, hy + pupilShiftY * 0.4, 3.6, 0, Math.PI * 2);
+          c.fill();
+        });
+        break;
+      }
+      case "banana": {
+        c.fillStyle = "#ffe047";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-34, -10);
+        c.quadraticCurveTo(0, 32, 34, -12);
+        c.quadraticCurveTo(4, 10, -34, -10);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#fff3a1";
+        c.beginPath();
+        c.moveTo(-12, 8);
+        c.quadraticCurveTo(-24, 26, -32, 18);
+        c.quadraticCurveTo(-22, 4, -12, 8);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#7c5329";
+        c.beginPath();
+        c.arc(33, -12, 4.5, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case "egg": {
+        c.fillStyle = "#ffffff";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          const r = 29 + Math.sin(i * 3 + 1) * 4;
+          const px = Math.cos(a) * r * 1.12;
+          const py = Math.sin(a) * r * 0.92;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ffb703";
+        c.beginPath();
+        c.arc(pupilShiftX, pupilShiftY, 14, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.arc(pupilShiftX - 4, pupilShiftY - 5, 4, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case "sock": {
+        c.save();
+        c.translate(-4, -6);
+        c.fillStyle = "#ff7f50";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-14, -24);
+        c.lineTo(10, -24);
+        c.lineTo(10, 6);
+        c.quadraticCurveTo(28, 8, 28, 21);
+        c.quadraticCurveTo(28, 32, 8, 30);
+        c.lineTo(-10, 26);
+        c.quadraticCurveTo(-18, 22, -14, 8);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.strokeStyle = "#fff6e0";
+        c.lineWidth = 5;
+        c.beginPath();
+        c.moveTo(-12, -13);
+        c.lineTo(8, -13);
+        c.moveTo(-12, -2);
+        c.lineTo(8, -2);
+        c.stroke();
+        c.restore();
+        break;
+      }
+      case "donut": {
+        c.fillStyle = "#e09f5a";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(0, 0, 30, 0, Math.PI * 2);
+        c.arc(0, 0, 10, 0, Math.PI * 2, true);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ff7eb3";
+        c.beginPath();
+        c.arc(0, 0, 25, 0, Math.PI * 2);
+        c.arc(0, 0, 11, 0, Math.PI * 2, true);
+        c.fill();
+        const cols = ["#ffe66d", "#4ecdc4", "#ffffff", "#70a1ff"];
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + 0.3;
+          c.strokeStyle = cols[i % cols.length];
+          c.lineWidth = 3.2;
+          c.beginPath();
+          c.moveTo(Math.cos(a) * 16, Math.sin(a) * 16);
+          c.lineTo(Math.cos(a + 0.2) * 21, Math.sin(a + 0.2) * 21);
+          c.stroke();
+        }
+        break;
+      }
+      case "strawberry": {
+        c.fillStyle = "#ff4757";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(0, 28);
+        c.bezierCurveTo(-30, 12, -28, -20, 0, -18);
+        c.bezierCurveTo(28, -20, 30, 12, 0, 28);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ffe680";
+        [[-9, -4], [9, -4], [0, 4], [-10, 10], [10, 10], [0, 17]].forEach(([sx0, sy0]) => {
+          c.beginPath();
+          c.arc(sx0, sy0, 2.2, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.fillStyle = "#2ed573";
+        c.beginPath();
+        c.moveTo(-18, -17);
+        c.lineTo(-6, -12);
+        c.lineTo(0, -25);
+        c.lineTo(6, -12);
+        c.lineTo(18, -17);
+        c.quadraticCurveTo(0, -6, -18, -17);
+        c.fill();
+        c.stroke();
+        break;
+      }
+      case "starCookie": {
+        c.fillStyle = "#f9ca24";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 31 : 15;
+          const a = (i * Math.PI) / 5 - Math.PI / 2;
+          const px = Math.cos(a) * r;
+          const py = Math.sin(a) * r;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#7c5329";
+        c.beginPath();
+        c.arc(-6 + pupilShiftX * 0.4, -2, 3, 0, Math.PI * 2);
+        c.arc(6 + pupilShiftX * 0.4, -2, 3, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = "#7c5329";
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.arc(0, 3, 5, 0.2, Math.PI - 0.2);
+        c.stroke();
+        break;
+      }
+      case "crayon": {
+        c.fillStyle = "#45aaf2";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        roundRectPath(c, -24, -11, 38, 22, 5);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#2d98da";
+        c.beginPath();
+        c.moveTo(14, -10);
+        c.lineTo(32, 0);
+        c.lineTo(14, 10);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#dff9fb";
+        c.fillRect(-14, -9, 18, 18);
+        break;
+      }
+      case "ribbon": {
+        c.fillStyle = "#b36bff";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.lineTo(-30, -20);
+        c.quadraticCurveTo(-36, 0, -30, 20);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.beginPath();
+        c.moveTo(0, 0);
+        c.lineTo(30, -20);
+        c.quadraticCurveTo(36, 0, 30, 20);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#fff59d";
+        [[-19, -7], [-19, 8], [19, -7], [19, 8]].forEach(([dx, dy]) => {
+          c.beginPath();
+          c.arc(dx, dy, 3.3, 0, Math.PI * 2);
+          c.fill();
+        });
+        c.fillStyle = "#ff85c0";
+        c.beginPath();
+        c.arc(0, 0, 10, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        break;
+      }
+      case "spoon": {
+        c.fillStyle = "#e2eaf4";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        roundRectPath(c, -32, -5, 32, 10, 5);
+        c.fill();
+        c.stroke();
+        c.beginPath();
+        c.ellipse(12, 0, 20, 14, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.ellipse(10, -4, 9, 4, -0.2, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case "wiener": {
+        c.fillStyle = "#ee5a52";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        [[-18, 22], [-6, 25], [6, 25], [18, 22]].forEach(([lx, ly]) => {
+          c.beginPath();
+          c.moveTo(lx * 0.4, 6);
+          c.quadraticCurveTo(lx, 16, lx * 1.15, ly);
+          c.lineWidth = 9;
+          c.strokeStyle = "#5a3d28";
+          c.stroke();
+          c.lineWidth = 5.5;
+          c.strokeStyle = "#ee5a52";
+          c.stroke();
+        });
+        c.lineWidth = 4;
+        c.strokeStyle = "#5a3d28";
+        c.beginPath();
+        c.ellipse(0, -6, 20, 18, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#3d271d";
+        c.beginPath();
+        c.arc(-6 + pupilShiftX * 0.3, -8, 2.8, 0, Math.PI * 2);
+        c.arc(6 + pupilShiftX * 0.3, -8, 2.8, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case "sunflower": {
+        c.fillStyle = "#ffd32a";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 3.2;
+        for (let i = 0; i < 12; i++) {
+          c.save();
+          c.rotate((i * Math.PI) / 6);
+          c.beginPath();
+          c.ellipse(0, -23, 7, 12, 0, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+          c.restore();
+        }
+        c.fillStyle = "#8c5630";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(0, 0, 15, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        break;
+      }
+      case "miniCar": {
+        c.fillStyle = "#2bcbba";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.moveTo(-30, 10);
+        c.lineTo(-28, -2);
+        c.lineTo(-16, -4);
+        c.lineTo(-8, -18);
+        c.lineTo(14, -18);
+        c.lineTo(22, -4);
+        c.lineTo(30, -2);
+        c.lineTo(30, 10);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#dff9fb";
+        c.fillRect(-6, -14, 17, 10);
+        [-16, 16].forEach(wx => {
+          c.fillStyle = "#3d3d3d";
+          c.beginPath();
+          c.arc(wx, 12, 9, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+          c.fillStyle = "#ffe66d";
+          c.beginPath();
+          c.arc(wx, 12, 3.5, 0, Math.PI * 2);
+          c.fill();
+        });
+        break;
+      }
+      case "duck": {
+        c.fillStyle = "#ffe66d";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.ellipse(4, 10, 24, 16, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.beginPath();
+        c.arc(-10, -9, 15, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ff7f50";
+        c.beginPath();
+        c.ellipse(-25, -7, 8, 5, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#3d271d";
+        c.beginPath();
+        c.arc(-13 + pupilShiftX * 0.3, -12, 3, 0, Math.PI * 2);
+        c.fill();
+        break;
+      }
+      case "miniClock": {
+        c.fillStyle = "#ffbe76";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 3.5;
+        [-17, 17].forEach(bx => {
+          c.beginPath();
+          c.arc(bx, -22, 9, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+        });
+        c.fillStyle = "#70a1ff";
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(0, 2, 24, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.arc(0, 2, 18, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 3.2;
+        c.beginPath();
+        c.moveTo(0, 2);
+        c.lineTo(Math.cos(animTime * 2) * 11, 2 + Math.sin(animTime * 2) * 11);
+        c.moveTo(0, 2);
+        c.lineTo(0, -8);
+        c.stroke();
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  // =========================================================
+  // 部屋の背景・窓から差し込む光・家具11個・飾り16個
+  // =========================================================
+  function drawRoom(c) {
+    const st = STAGES[currentStageIdx];
+
+    // 壁グラデーション（朝→昼→夕方→夜→虹で劇的に変化）
+    const wallGrad = c.createLinearGradient(0, 0, 0, 575);
+    wallGrad.addColorStop(0, st.wallTop);
+    wallGrad.addColorStop(1, st.wallBot);
+    c.fillStyle = wallGrad;
+    c.fillRect(0, 0, LOGICAL_W, 575);
+
+    // 壁紙のやさしい水玉模様
+    c.fillStyle = currentStageIdx === 3 ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.25)";
+    for (let gx = 130; gx < LOGICAL_W; gx += 95) {
+      for (let gy = 55; gy < 555; gy += 95) {
+        c.beginPath();
+        c.arc(gx + ((gy / 95) % 2) * 45, gy, 8, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // 幅木と床
+    c.fillStyle = st.trimCol;
+    c.fillRect(0, 565, LOGICAL_W, 18);
+    c.fillStyle = st.floorCol;
+    c.fillRect(0, 583, LOGICAL_W, LOGICAL_H - 583);
+
+    // フローリング木目ライン
+    c.strokeStyle = currentStageIdx === 3 ? "rgba(20, 15, 45, 0.26)" : "rgba(110, 68, 35, 0.16)";
+    c.lineWidth = 2;
+    for (let fy = 625; fy < LOGICAL_H; fy += 46) {
+      c.beginPath();
+      c.moveTo(0, fy);
+      c.lineTo(LOGICAL_W, fy);
+      c.stroke();
+    }
+
+    // --- 家具1: 大きな木枠の窓 (x: 175..415, y: 108..318) ---
+    const wx = 175, wy = 108, ww = 235, wh = 210;
+
+    // ★窓から部屋へ斜めに差し込む「時間帯の光線（サンビーム／夕陽／月光／虹光）」
+    c.save();
+    const beamGrad = c.createLinearGradient(wx + 60, wy + 80, wx + 470, wy + 575);
+    beamGrad.addColorStop(0, st.beamCol);
+    beamGrad.addColorStop(1, "rgba(255,255,255,0)");
+    c.fillStyle = beamGrad;
+    c.beginPath();
+    c.moveTo(wx + 12, wy + wh);
+    c.lineTo(wx + ww, wy + 25);
+    c.lineTo(wx + ww + 320, 745);
+    c.lineTo(wx + 95, 745);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    c.save();
+    roundRectPath(c, wx, wy, ww, wh, 14);
+    const skyGrad = c.createLinearGradient(0, wy, 0, wy + wh);
+    skyGrad.addColorStop(0, st.skyTop);
+    skyGrad.addColorStop(1, st.skyBot);
+    c.fillStyle = skyGrad;
+    c.fill();
+    c.clip();
+
+    // 窓の外の風景（段階ごとに明確に変わる）
+    if (currentStageIdx === 0) {
+      // 朝：山の端から昇る柔らかい朝日
+      c.fillStyle = "#b8e994";
+      c.beginPath();
+      c.ellipse(wx + 120, wy + 210, 150, 48, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#fff275";
+      c.beginPath();
+      c.arc(wx + 72, wy + 135, 30 + Math.sin(worldTime * 2) * 2, 0, Math.PI * 2);
+      c.fill();
+    } else if (currentStageIdx === 1) {
+      // 昼：高い位置で輝く太陽と小鳥
+      c.fillStyle = "#78e08f";
+      c.beginPath();
+      c.ellipse(wx + 120, wy + 215, 155, 42, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#fff200";
+      c.beginPath();
+      c.arc(wx + 145, wy + 55, 33 + Math.sin(worldTime * 3) * 2.5, 0, Math.PI * 2);
+      c.fill();
+      const birdX = ((worldTime * 26) % 340) - 50;
+      const birdY = wy + 95 + Math.sin(worldTime * 4) * 10;
+      c.strokeStyle = "#3d3d3d";
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.arc(wx + birdX - 5, birdY, 5, Math.PI, 0);
+      c.arc(wx + birdX + 5, birdY, 5, Math.PI, 0);
+      c.stroke();
+    } else if (currentStageIdx === 2) {
+      // 夕方：大きな真っ赤な夕日と茜色のシルエット丘
+      c.fillStyle = "#ff5252";
+      c.beginPath();
+      c.arc(wx + 148, wy + 148, 44, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#833471";
+      c.beginPath();
+      c.ellipse(wx + 120, wy + 214, 160, 44, 0, 0, Math.PI * 2);
+      c.fill();
+    } else if (currentStageIdx === 3) {
+      // 夜：きらめく満天の星と大きな三日月
+      for (let i = 0; i < 16; i++) {
+        const sx = wx + 18 + ((i * 53) % 200);
+        const sy = wy + 18 + ((i * 37) % 150);
+        const tw = 0.4 + 0.6 * Math.abs(Math.sin(worldTime * 2.5 + i));
+        c.fillStyle = `rgba(255, 248, 175, ${tw})`;
+        c.beginPath();
+        c.arc(sx, sy, 3.0, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.fillStyle = "#ffeaa7";
+      c.beginPath();
+      c.arc(wx + 158, wy + 68, 30, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = st.skyTop;
+      c.beginPath();
+      c.arc(wx + 146, wy + 59, 25, 0, Math.PI * 2);
+      c.fill();
+    } else {
+      // にじのあさ：鮮やかな7色アーチ虹
+      const rCols = ["#ff5252", "#ff9f43", "#ffd93d", "#6bcb77", "#4d96ff", "#9c88ff"];
+      rCols.forEach((rc, idx) => {
+        c.strokeStyle = rc;
+        c.lineWidth = 7;
+        c.beginPath();
+        c.arc(wx + 118, wy + 202, 138 - idx * 8, Math.PI, 0);
+        c.stroke();
+      });
+    }
+
+    // 流れる雲（放置でもずっと動く）
+    clouds.forEach(cl => {
+      const cx0 = wx - 40 + ((cl.x + worldTime * cl.v) % (ww + 80));
+      const cy0 = wy + cl.y;
+      c.fillStyle = currentStageIdx === 3
+        ? "rgba(180,195,255,0.24)"
+        : (currentStageIdx === 2 ? "rgba(255,215,180,0.75)" : "rgba(255,255,255,0.90)");
+      c.beginPath();
+      c.arc(cx0, cy0, 16 * cl.s, 0, Math.PI * 2);
+      c.arc(cx0 + 15 * cl.s, cy0 - 5 * cl.s, 19 * cl.s, 0, Math.PI * 2);
+      c.arc(cx0 + 32 * cl.s, cy0, 14 * cl.s, 0, Math.PI * 2);
+      c.fill();
+    });
+    c.restore();
+
+    // 窓枠十字
+    c.strokeStyle = currentStageIdx === 3 ? "#7f6a93" : "#b87d4b";
+    c.lineWidth = 10;
+    roundRectPath(c, wx, wy, ww, wh, 14);
+    c.stroke();
+    c.lineWidth = 7;
+    c.beginPath();
+    c.moveTo(wx + ww * 0.5, wy);
+    c.lineTo(wx + ww * 0.5, wy + wh);
+    c.moveTo(wx, wy + wh * 0.52);
+    c.lineTo(wx + ww, wy + wh * 0.52);
+    c.stroke();
+
+    // --- 家具2: そよそよ揺れる左右のカーテン ---
+    const sway = Math.sin(worldTime * 1.15) * 9;
+    c.fillStyle = currentStageIdx === 3 ? "#b583ad" : "#ff9fb2";
+    c.strokeStyle = "#6e4726";
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.moveTo(wx - 14, wy - 8);
+    c.lineTo(wx + 40, wy - 8);
+    c.quadraticCurveTo(wx + 24 + sway, wy + 100, wx + 32 + sway * 1.2, wy + wh + 14);
+    c.lineTo(wx - 16 + sway * 0.4, wy + wh + 14);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    c.beginPath();
+    c.moveTo(wx + ww - 40, wy - 8);
+    c.lineTo(wx + ww + 14, wy - 8);
+    c.lineTo(wx + ww + 16 + sway * 0.4, wy + wh + 14);
+    c.lineTo(wx + ww - 32 + sway * 1.2, wy + wh + 14);
+    c.quadraticCurveTo(wx + ww - 24 + sway, wy + 100, wx + ww - 40, wy - 8);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // --- 飾り1: 天井のガーランド三角旗（右上バーに被らない位置） ---
+    const flagCols = ["#ff7675", "#ffeaa7", "#74b9ff", "#55efc4", "#fd79a8", "#a29bfe"];
+    c.strokeStyle = "#8a5a3b";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.moveTo(125, 22);
+    c.quadraticCurveTo(310, 74, 480, 18);
+    c.stroke();
+    for (let i = 0; i < 7; i++) {
+      const t = (i + 0.5) / 7;
+      const fx = 125 + (480 - 125) * t;
+      const fy = 22 * (1 - t) + 18 * t + Math.sin(t * Math.PI) * 25;
+      c.fillStyle = flagCols[i % flagCols.length];
+      c.beginPath();
+      c.moveTo(fx - 13, fy);
+      c.lineTo(fx + 13, fy);
+      c.lineTo(fx + Math.sin(worldTime * 1.7 + i) * 3, fy + 25);
+      c.closePath();
+      c.fill();
+    }
+
+    // --- 家具3: 振り子つき壁掛け時計 (x: 928, y: 158) ---
+    c.save();
+    c.translate(928, 158);
+    const pendAng = Math.sin(worldTime * 3.1) * 0.34;
+    c.save();
+    c.translate(0, 32);
+    c.rotate(pendAng);
+    c.strokeStyle = "#7c5329";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(0, 50);
+    c.stroke();
+    c.fillStyle = "#f9ca24";
+    c.beginPath();
+    c.arc(0, 52, 12, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.restore();
+
+    c.fillStyle = "#c4844e";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.arc(0, 0, 41, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#fffdf6";
+    c.beginPath();
+    c.arc(0, 0, 32, 0, Math.PI * 2);
+    c.fill();
+    const minAng = worldTime * 0.22 - Math.PI / 2;
+    const hrAng = (currentStageIdx * 2.2) + worldTime * 0.03 - Math.PI / 2;
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(Math.cos(hrAng) * 16, Math.sin(hrAng) * 16);
+    c.lineWidth = 2.8;
+    c.moveTo(0, 0);
+    c.lineTo(Math.cos(minAng) * 24, Math.sin(minAng) * 24);
+    c.stroke();
+    c.restore();
+
+    // --- 飾り2 & 3: 壁の額縁絵2つ（おひさま・おうち） ---
+    c.fillStyle = "#fff8e7";
+    c.strokeStyle = "#b57c4a";
+    c.lineWidth = 5;
+    roundRectPath(c, 456, 112, 64, 54, 8);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ff9f43";
+    c.beginPath();
+    c.arc(488, 139, 12, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = "#eef9ff";
+    roundRectPath(c, 1010, 126, 68, 56, 8);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ff6b6b";
+    c.beginPath();
+    c.moveTo(1026, 152);
+    c.lineTo(1044, 137);
+    c.lineTo(1062, 152);
+    c.closePath();
+    c.fill();
+    c.fillStyle = "#ffeaa7";
+    c.fillRect(1031, 152, 26, 17);
+
+    // --- 飾り4: 壁掛け絵カレンダー (x: 1110, y: 120) ---
+    c.fillStyle = "#ffffff";
+    c.strokeStyle = "#8a5a3b";
+    c.lineWidth = 3.5;
+    roundRectPath(c, 1110, 120, 68, 76, 7);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ff7675";
+    roundRectPath(c, 1110, 120, 68, 21, 7);
+    c.fill();
+    c.fillStyle = "#74b9ff";
+    for (let r = 0; r < 2; r++) {
+      for (let col = 0; col < 3; col++) {
+        c.fillRect(1121 + col * 18, 150 + r * 18, 11, 11);
+      }
+    }
+
+    // --- 飾り5: 天井モビール（星と月がゆっくり揺れる） ---
+    c.save();
+    c.translate(825, 58);
+    const mobSwing = Math.sin(worldTime * 1.3) * 24;
+    c.strokeStyle = "#8a5a3b";
+    c.lineWidth = 2.5;
+    c.beginPath();
+    c.moveTo(0, -58);
+    c.lineTo(0, 16);
+    c.moveTo(-40, 16);
+    c.lineTo(40, 16);
+    c.moveTo(-34 + mobSwing * 0.4, 16);
+    c.lineTo(-34 + mobSwing * 0.4, 48);
+    c.moveTo(34 - mobSwing * 0.4, 16);
+    c.lineTo(34 - mobSwing * 0.4, 54);
+    c.stroke();
+    c.fillStyle = "#ffe66d";
+    c.beginPath();
+    c.arc(-34 + mobSwing * 0.4, 54, 11, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#a29bfe";
+    c.beginPath();
+    c.arc(34 - mobSwing * 0.4, 60, 9, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // --- 飾り6: ぷかぷか揺れる吊るし紙風船 ---
+    c.save();
+    const balloonY = 72 + Math.sin(worldTime * 1.9) * 8;
+    c.strokeStyle = "#8a5a3b";
+    c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(525, 0);
+    c.lineTo(525, balloonY - 21);
+    c.stroke();
+    c.fillStyle = "#ff85a2";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.arc(525, balloonY, 21, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ffe66d";
+    c.beginPath();
+    c.ellipse(525, balloonY, 8.5, 21, 0, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // --- 家具4: 左の本棚 (x: 138, y: 365) ---
+    c.fillStyle = "#cfa06e";
+    c.strokeStyle = "#6e4726";
+    c.lineWidth = 4;
+    roundRectPath(c, 138, 365, 136, 205, 8);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#a87948";
+    c.fillRect(148, 380, 116, 82);
+    c.fillRect(148, 476, 116, 82);
+
+    // --- 飾り7: カラフルな本 ---
+    const bookCols = ["#ff6b6b", "#4ecdc4", "#ffe66d", "#6c5ce7", "#fd9644"];
+    for (let b = 0; b < 5; b++) {
+      c.fillStyle = bookCols[b];
+      c.strokeStyle = "#5a3d28";
+      c.lineWidth = 2.5;
+      c.fillRect(154 + b * 17, 402 + (b % 2) * 6, 15, 58 - (b % 2) * 6);
+      c.strokeRect(154 + b * 17, 402 + (b % 2) * 6, 15, 58 - (b % 2) * 6);
+    }
+
+    // --- 飾り8: まばたきするくまのぬいぐるみ (本棚の上) ---
+    c.save();
+    c.translate(206, 336);
+    c.fillStyle = "#c98a5b";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3.2;
+    c.beginPath();
+    c.arc(-15, -18, 8, 0, Math.PI * 2);
+    c.arc(15, -18, 8, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.ellipse(0, 14, 20, 17, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.arc(0, -6, 17, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    const bearBlink = Math.sin(worldTime * 0.65) > 0.96;
+    c.fillStyle = "#3d271d";
+    if (!bearBlink) {
+      c.beginPath();
+      c.arc(-6, -8, 2.5, 0, Math.PI * 2);
+      c.arc(6, -8, 2.5, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+
+    // --- 家具5: 引き出しチェスト (x: 968, y: 388) ---
+    c.fillStyle = "#dfb282";
+    c.strokeStyle = "#6e4726";
+    c.lineWidth = 4;
+    roundRectPath(c, 968, 388, 138, 182, 10);
+    c.fill();
+    c.stroke();
+    for (let d = 0; d < 3; d++) {
+      roundRectPath(c, 980, 402 + d * 54, 114, 42, 6);
+      c.stroke();
+      c.fillStyle = "#ffe66d";
+      c.beginPath();
+      c.arc(1037, 423 + d * 54, 6, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#dfb282";
+    }
+
+    // --- 飾り9: 一輪挿し花瓶 ---
+    c.fillStyle = "#74b9ff";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.ellipse(1035, 374, 15, 16, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = "#2ed573";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(1035, 358);
+    c.lineTo(1035 + Math.sin(worldTime * 1.5) * 4, 334);
+    c.stroke();
+    c.fillStyle = "#ff7eb3";
+    c.beginPath();
+    c.arc(1035 + Math.sin(worldTime * 1.5) * 4, 332, 10, 0, Math.PI * 2);
+    c.fill();
+
+    // --- 家具6: スタンドライト (夕方・夜に温かく大きく輝く) ---
+    c.strokeStyle = "#6e4726";
+    c.lineWidth = 7;
+    c.beginPath();
+    c.moveTo(906, 335);
+    c.lineTo(906, 572);
+    c.moveTo(883, 572);
+    c.lineTo(929, 572);
+    c.stroke();
+    if (st.lampOn) {
+      const glow = c.createRadialGradient(906, 335, 15, 906, 365, 250);
+      glow.addColorStop(0, "rgba(255, 232, 130, 0.72)");
+      glow.addColorStop(0.5, "rgba(255, 210, 100, 0.28)");
+      glow.addColorStop(1, "rgba(255, 210, 100, 0)");
+      c.fillStyle = glow;
+      c.beginPath();
+      c.arc(906, 365, 250, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.fillStyle = st.lampOn ? "#fff275" : "#f7d794";
+    c.strokeStyle = "#6e4726";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(876, 342);
+    c.lineTo(889, 295);
+    c.lineTo(923, 295);
+    c.lineTo(936, 342);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // --- 家具7: 観葉植物の鉢植え (x: 1178, y: 548) ---
+    c.save();
+    c.translate(1178, 548);
+    const leafSway = Math.sin(worldTime * 1.4) * 0.08;
+    [-0.5, -0.18, 0.2, 0.55].forEach((ang, idx) => {
+      c.save();
+      c.rotate(ang + leafSway * (idx % 2 === 0 ? 1 : -1));
+      c.fillStyle = idx % 2 === 0 ? "#2ecc71" : "#55efc4";
+      c.strokeStyle = "#4a3828";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.ellipse(0, -48, 16, 36, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.restore();
+    });
+    c.fillStyle = "#e17055";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(-26, -12);
+    c.lineTo(26, -12);
+    c.lineTo(20, 32);
+    c.lineTo(-20, 32);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.restore();
+
+    // --- 家具8: おもちゃ箱 (x: 1095, y: 602) ---
+    c.fillStyle = "#74b9ff";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    roundRectPath(c, 1095, 602, 145, 92, 12);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ffeaa7";
+    c.beginPath();
+    c.arc(1168, 648, 14, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+
+    // --- 飾り10: じょうろ ---
+    c.fillStyle = "#55efc4";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3;
+    roundRectPath(c, 1212, 560, 34, 28, 7);
+    c.fill();
+    c.stroke();
+
+    // --- 家具9: 中央の温かい丸ラグマット ---
+    c.fillStyle = "#ffbe76";
+    c.strokeStyle = "#d9822b";
+    c.lineWidth = 6;
+    c.beginPath();
+    c.ellipse(FACE_CX, 678, 285, 84, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#fff3cd";
+    c.beginPath();
+    c.ellipse(FACE_CX, 678, 225, 60, 0, 0, Math.PI * 2);
+    c.fill();
+
+    // --- 家具10: 丸いちゃぶ台 (x: 256, y: 638) ---
+    c.fillStyle = "#a86838";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    c.fillRect(203, 642, 12, 42);
+    c.strokeRect(203, 642, 12, 42);
+    c.fillRect(298, 642, 12, 42);
+    c.strokeRect(298, 642, 12, 42);
+    c.fillStyle = "#d68d4e";
+    c.beginPath();
+    c.ellipse(256, 638, 86, 30, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+
+    // --- 飾り11: ちゃぶ台の絵本 ---
+    c.fillStyle = "#ffffff";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 2.8;
+    roundRectPath(c, 230, 620, 52, 26, 4);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.moveTo(256, 620);
+    c.lineTo(256, 646);
+    c.stroke();
+
+    // --- 家具11: ふかふか座布団 ---
+    c.fillStyle = "#ff7675";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3.5;
+    roundRectPath(c, 208, 710, 102, 38, 16);
+    c.fill();
+    c.stroke();
+
+    // --- 飾り12, 13, 14: 積み木3個 ---
+    c.fillStyle = "#74b9ff";
+    c.fillRect(348, 566, 28, 28);
+    c.strokeRect(348, 566, 28, 28);
+    c.fillStyle = "#ff6b6b";
+    c.beginPath();
+    c.moveTo(346, 566);
+    c.lineTo(362, 540);
+    c.lineTo(378, 566);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ffe66d";
+    roundRectPath(c, 382, 570, 24, 24, 8);
+    c.fill();
+    c.stroke();
+
+    // --- 飾り15: ころころ転がる水玉ボール ---
+    const ballRoll = Math.sin(worldTime * 0.85) * 24;
+    c.save();
+    c.translate(1002 + ballRoll, 738);
+    c.rotate(ballRoll * 0.04);
+    c.fillStyle = "#ff9ff3";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3.5;
+    c.beginPath();
+    c.arc(0, 0, 22, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#fff275";
+    c.beginPath();
+    c.arc(-7, -5, 5, 0, Math.PI * 2);
+    c.arc(8, 6, 5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // --- 飾り16: こどもスリッパ一足 ---
+    c.fillStyle = "#81ecec";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.ellipse(386, 742, 17, 10, -0.2, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.ellipse(416, 746, 17, 10, -0.1, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+  }
+
+  // =========================================================
+  // 主人公の大きな顔の描画
+  // =========================================================
+  function countAttachedParts() {
+    let n = 0;
+    FACE_SLOTS.forEach(s => {
+      if (faceAttached[s.id]) n++;
+    });
+    return n;
+  }
+
+  function countSubstitutesOnFace() {
+    let n = 0;
+    FACE_SLOTS.forEach(s => {
+      if (faceAttached[s.id] && !faceAttached[s.id].isOriginal) n++;
+    });
+    return n;
+  }
+
+  function drawCharacterFace(c, cx, cy, isSnapshot = false) {
+    const tier = getExpressionTier();
+    const st = STAGES[currentStageIdx];
+    const sleepNod = (!isSnapshot && st.sleepy && awakeEnergy < 0.55)
+      ? Math.sin(worldTime * 2.0) * 10 * (1 - awakeEnergy)
+      : 0;
+
+    const breath = isSnapshot ? 0 : Math.sin(worldTime * 2.3) * 0.022;
+    const bounceScale = isSnapshot ? 0 : Math.sin(happyBounce * Math.PI) * 0.065;
+    const headTilt = isSnapshot
+      ? 0
+      : Math.sin(worldTime * (1.2 + tier * 0.25)) * (0.03 + tier * 0.012);
+
+    c.save();
+    c.translate(cx, cy + sleepNod);
+
+    // 写真蓄積Lv3以上：キラキラオーラリング
+    if (tier >= 3) {
+      c.save();
+      c.strokeStyle = "rgba(255, 220, 120, 0.55)";
+      c.lineWidth = 13;
+      c.beginPath();
+      c.arc(0, 0, FACE_R + 24 + Math.sin(worldTime * 3) * 5, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+
+    // 体と丸襟（スナップショットでは顔が大きく映るよう最小限）
+    if (!isSnapshot) {
+      c.fillStyle = "#54a0ff";
+      c.strokeStyle = "#5a3d28";
+      c.lineWidth = 6;
+      c.beginPath();
+      c.ellipse(0, 198, 132, 74, 0, Math.PI, 0);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.ellipse(-34, 165, 34, 18, 0.25, 0, Math.PI * 2);
+      c.ellipse(34, 165, 34, 18, -0.25, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+    }
+
+    c.save();
+    c.rotate(headTilt);
+    c.scale(1 + breath + bounceScale, 1 - breath * 0.7 + bounceScale);
+
+    // 耳
+    [-FACE_R + 8, FACE_R - 8].forEach(ex => {
+      c.fillStyle = "#ffe0c2";
+      c.strokeStyle = "#5a3d28";
+      c.lineWidth = 6;
+      c.beginPath();
+      c.arc(ex, 10, 32, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#ffc4a3";
+      c.beginPath();
+      c.arc(ex, 10, 15, 0, Math.PI * 2);
+      c.fill();
+    });
+
+    // もちもち丸顔
+    const faceGrad = c.createRadialGradient(-35, -45, 30, 0, 0, FACE_R + 10);
+    faceGrad.addColorStop(0, "#fff0de");
+    faceGrad.addColorStop(1, "#ffd8b3");
+    c.fillStyle = faceGrad;
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 6.5;
+    c.beginPath();
+    c.ellipse(0, 0, FACE_R, FACE_R * 0.94, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+
+    // 前髪
+    c.fillStyle = "#6d462b";
+    c.beginPath();
+    c.moveTo(-45, -FACE_R * 0.9);
+    c.quadraticCurveTo(-10, -FACE_R - 28, 12, -FACE_R * 0.86);
+    c.quadraticCurveTo(32, -FACE_R - 18, 48, -FACE_R * 0.85);
+    c.quadraticCurveTo(0, -FACE_R * 0.72, -45, -FACE_R * 0.9);
+    c.fill();
+    c.stroke();
+
+    // 写真蓄積Lv3以上：王冠
+    if (tier >= 3) {
+      c.save();
+      c.translate(0, -FACE_R * 0.95 - 16);
+      c.fillStyle = "#ffd32a";
+      c.strokeStyle = "#5a3d28";
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(-30, 16);
+      c.lineTo(-34, -14);
+      c.lineTo(-12, 2);
+      c.lineTo(0, -20);
+      c.lineTo(12, 2);
+      c.lineTo(34, -14);
+      c.lineTo(30, 16);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.restore();
+    }
+
+    // ドラッグ中のスロットガイド
+    if (dragItem && !isSnapshot) {
+      FACE_SLOTS.forEach(slot => {
+        c.strokeStyle = "rgba(255, 165, 90, 0.36)";
+        c.lineWidth = 3;
+        c.setLineDash([6, 6]);
+        c.beginPath();
+        c.arc(slot.rx, slot.ry, 25, 0, Math.PI * 2);
+        c.stroke();
+        c.setLineDash([]);
+      });
+    }
+
+    // 顔のパーツ・代用品描画
+    FACE_SLOTS.forEach(slot => {
+      const att = faceAttached[slot.id];
+      if (!att) return;
+
+      let jx = 0, jy = 0;
+      if (!isSnapshot) {
+        if (att.shake > 0) {
+          jx = Math.sin(worldTime * 55) * 7 * att.shake;
+          jy = Math.cos(worldTime * 48) * 5 * att.shake;
+        } else if (att.life < 3.0) {
+          jx = Math.sin(worldTime * 32) * 3.5;
+        }
+      }
+
+      const px = slot.rx + jx;
+      const py = slot.ry + jy;
+
+      if (att.isOriginal) {
+        drawOriginalPart(c, att.kind, px, py, att.popScale, worldTime, true);
+      } else {
+        drawSubstituteItem(c, att.kind, px, py, att.popScale * 1.05, att.tilt, worldTime, slot.id);
+      }
+
+      if (!isSnapshot && att.shake > 0.15) {
+        c.strokeStyle = "#ff9f43";
+        c.lineWidth = 3.5;
+        for (let k = -1; k <= 1; k++) {
+          c.beginPath();
+          c.moveTo(px + k * 14, py - 34);
+          c.lineTo(px + k * 18, py - 45);
+          c.stroke();
+        }
+      }
+    });
+
+    if (countAttachedParts() === 0 && !isSnapshot) {
+      c.fillStyle = "rgba(255, 160, 175, 0.45)";
+      c.beginPath();
+      c.ellipse(-85, 25, 22, 12, 0, 0, Math.PI * 2);
+      c.ellipse(85, 25, 22, 12, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    c.restore();
+
+    // 嬉しそうに動く両手
+    if (!isSnapshot) {
+      const clapSpeed = 3.2 + tier * 0.9;
+      const handWave = Math.sin(worldTime * clapSpeed);
+      [-1, 1].forEach(dir => {
+        const hx = dir * (138 - (tier >= 2 ? Math.abs(handWave) * 28 : 0));
+        const hy = 152 - Math.abs(handWave) * (16 + tier * 6);
+        c.fillStyle = "#ffe0c2";
+        c.strokeStyle = "#5a3d28";
+        c.lineWidth = 5.5;
+        c.beginPath();
+        c.arc(hx, hy, 25, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+      });
+    }
+
+    // 写真蓄積Lv1以上：ごきげんハート・音符エフェクト
+    if (!isSnapshot && tier >= 1 && countAttachedParts() > 0) {
+      const noteY = -FACE_R - 15 - ((worldTime * 28) % 40);
+      const alpha = 1 - (((worldTime * 28) % 40) / 40);
+      c.save();
+      c.globalAlpha = alpha * 0.85;
+      c.fillStyle = tier >= 2 ? "#ff6b81" : "#ff9f43";
+      c.beginPath();
+      c.arc(FACE_R - 10, noteY, 9, 0, Math.PI * 2);
+      c.fill();
+      if (tier >= 2) {
+        c.fillStyle = "#70a1ff";
+        c.beginPath();
+        c.arc(-FACE_R + 12, noteY + 10, 8, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+
+    // 夜の眠そうな鼻ちょうちんシャボン玉
+    if (!isSnapshot && st.sleepy && awakeEnergy < 0.65) {
+      const bubR = 14 + Math.sin(worldTime * 2.6) * 5;
+      c.fillStyle = "rgba(215, 240, 255, 0.75)";
+      c.strokeStyle = "#ffffff";
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.arc(92, -18, bubR, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+    }
+
+    c.restore();
+  }
+
+  // =========================================================
+  // 改善された3つのUI描画
+  // =========================================================
+
+  // 【修正3】右上端へコンパクトに寄せた時間帯段階バー（アイコンが常にくっきり＆点灯が明確）
+  function drawStageProgressUI(c) {
+    const { x: bx, y: by, w: bw, h: bh } = STAGE_BAR;
+    c.save();
+
+    // 明るい白クリーム色のコンパクトカプセル
+    c.fillStyle = "rgba(255, 253, 246, 0.96)";
+    c.strokeStyle = "#8c5c32";
+    c.lineWidth = 3.5;
+    roundRectPath(c, bx, by, bw, bh, 26);
+    c.fill();
+    c.stroke();
+
+    const stepX = 56;
+    const startX = bx + 41;
+    const cy = by + 22;
+
+    // アイコン同士をつなぐ進捗トラック線
+    c.strokeStyle = "#e4d5c3";
+    c.lineWidth = 8;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(startX, cy);
+    c.lineTo(startX + stepX * 4, cy);
+    c.stroke();
+
+    // 進んだ分だけ鮮やかに伸びるオレンジゴールドのバー
+    const subStep = Math.min(1, (pasteCount - STAGES[currentStageIdx].minPastes) / STEPS_PER_STAGE);
+    const totalFill = Math.min(4, currentStageIdx + (currentStageIdx < 4 ? subStep : 0));
+    if (totalFill > 0) {
+      const barGrad = c.createLinearGradient(startX, 0, startX + stepX * 4, 0);
+      barGrad.addColorStop(0, "#ffb142");
+      barGrad.addColorStop(0.6, "#ff793f");
+      barGrad.addColorStop(1, "#ff5252");
+      c.strokeStyle = barGrad;
+      c.lineWidth = 8;
+      c.beginPath();
+      c.moveTo(startX, cy);
+      c.lineTo(startX + stepX * totalFill, cy);
+      c.stroke();
+    }
+
+    // 次の段階までの残り貼り付け回数がひと目で分かる4粒ドット（下縁）
+    if (currentStageIdx < 4) {
+      const curInStage = pasteCount - STAGES[currentStageIdx].minPastes;
+      for (let d = 0; d < STEPS_PER_STAGE; d++) {
+        const dx = bx + bw * 0.5 - 27 + d * 18;
+        const dy = by + bh - 7;
+        c.fillStyle = d < curInStage ? "#ff793f" : "#dfd2c3";
+        c.beginPath();
+        c.arc(dx, dy, 3.8, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // 5つの時間帯アイコン（未到達も輪郭がはっきり見え、到達すると鮮やかなカラーメダルに点灯）
+    const badgeBg = ["#fff2b2", "#ffe066", "#ffb88c", "#3c4086", "#ffd6f3"];
+    const badgeBorder = ["#f39c12", "#e67e22", "#d35400", "#5f27cd", "#eb4d4b"];
+
+    for (let i = 0; i < 5; i++) {
+      const ix = startX + i * stepX;
+      const reached = i <= currentStageIdx;
+      const isCurrent = i === currentStageIdx;
+
+      c.save();
+      c.translate(ix, cy);
+      if (isCurrent) {
+        const p = 1 + Math.sin(worldTime * 4.5) * 0.09;
+        c.scale(p, p);
+      }
+
+      // メダル丸枠
+      c.fillStyle = reached ? badgeBg[i] : "#f2ece4";
+      c.strokeStyle = reached ? badgeBorder[i] : "#a89888";
+      c.lineWidth = isCurrent ? 3.5 : 2.5;
+      c.beginPath();
+      c.arc(0, 0, 17, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+
+      // アイコン図柄（不透明ではっきり描画）
+      if (i === 0) {
+        // 朝：朝日
+        c.fillStyle = reached ? "#ff9f1a" : "#b5a698";
+        c.beginPath();
+        c.arc(0, 4, 8.5, Math.PI, 0);
+        c.fill();
+        c.strokeStyle = reached ? "#2bcbba" : "#9c8e80";
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(-11, 5);
+        c.lineTo(11, 5);
+        c.stroke();
+      } else if (i === 1) {
+        // 昼：太陽
+        c.fillStyle = reached ? "#ff793f" : "#b5a698";
+        c.beginPath();
+        c.arc(0, 0, 7.5, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = reached ? "#ff793f" : "#9c8e80";
+        c.lineWidth = 2.2;
+        for (let r = 0; r < 8; r++) {
+          const a = (r * Math.PI) / 4;
+          c.beginPath();
+          c.moveTo(Math.cos(a) * 10, Math.sin(a) * 10);
+          c.lineTo(Math.cos(a) * 13.5, Math.sin(a) * 13.5);
+          c.stroke();
+        }
+      } else if (i === 2) {
+        // 夕方：赤い夕日
+        c.fillStyle = reached ? "#eb2f06" : "#b5a698";
+        c.beginPath();
+        c.arc(0, 2, 8.5, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = reached ? "#ffd32a" : "#9c8e80";
+        c.lineWidth = 2.2;
+        c.beginPath();
+        c.moveTo(-11, 6);
+        c.lineTo(11, 6);
+        c.stroke();
+      } else if (i === 3) {
+        // 夜：はっきり黄色い三日月
+        c.fillStyle = reached ? "#ffeaa7" : "#b5a698";
+        c.beginPath();
+        c.arc(1, 0, 9.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = reached ? badgeBg[3] : "#f2ece4";
+        c.beginPath();
+        c.arc(-4, -3, 7.5, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        // にじのあさ：3色虹
+        const cols = reached ? ["#ff5252", "#ffd32a", "#34ace0"] : ["#b5a698", "#c8bab0", "#9c8e80"];
+        cols.forEach((col, k) => {
+          c.strokeStyle = col;
+          c.lineWidth = 2.6;
+          c.beginPath();
+          c.arc(0, 6, 11 - k * 2.8, Math.PI, 0);
+          c.stroke();
+        });
+      }
+      c.restore();
+    }
+
+    c.restore();
+  }
+
+  // 【修正1】細く明るい左端の写真コレクション帯（顔完成ごとに小さな顔写真がぎっしり溜まる）
+  function drawPhotoCollectionUI(c) {
+    const { x: sx, y: sy, w: sw, h: sh } = PHOTO_STRIP;
+    c.save();
+
+    // 茶色い空き帯をやめ、明るく可愛いパステルクリーム色の細帯に
+    c.fillStyle = "rgba(255, 250, 236, 0.94)";
+    c.strokeStyle = "#e0a96d";
+    c.lineWidth = 3.5;
+    roundRectPath(c, sx, sy, sw, sh, 20);
+    c.fill();
+    c.stroke();
+
+    // 上部の可愛いミニカメラボタン
+    c.save();
+    const camPulse = 1 + Math.sin(worldTime * 3) * 0.03;
+    c.translate(CAM_BTN.x + CAM_BTN.w * 0.5, CAM_BTN.y + CAM_BTN.h * 0.5);
+    c.scale(camPulse, camPulse);
+    c.fillStyle = "#ffe66d";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 3.2;
+    roundRectPath(c, -36, -22, 72, 46, 12);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ff6b6b";
+    roundRectPath(c, -24, -30, 18, 9, 4);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#48dbfb";
+    c.beginPath();
+    c.arc(5, 2, 14, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#ffffff";
+    c.beginPath();
+    c.arc(1, -2, 4.2, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // まだ写真が0枚の時だけ、1枚目が入る場所に小さな優しいガイド枠を1つだけ表示（空き枠だらけにしない）
+    if (photos.length === 0 && flyingPhotos.length === 0) {
+      const firstPos = getPhotoSlotCenter(0);
+      c.strokeStyle = "rgba(224, 169, 109, 0.45)";
+      c.lineWidth = 2;
+      c.setLineDash([4, 4]);
+      roundRectPath(c, firstPos.x - 36, firstPos.y - 34, 72, 68, 8);
+      c.stroke();
+      c.setLineDash([]);
+    }
+
+    // 実際に溜まった小さな顔写真を上から順に最大10枚くっきり描画！
+    photos.forEach((photo, idx) => {
+      if (idx >= 10) return;
+      const pos = getPhotoSlotCenter(idx);
+      c.save();
+      c.translate(pos.x, pos.y);
+      c.rotate(photo.tilt);
+      const sc = photo.popAnim ? 1 + photo.popAnim * 0.25 : 1;
+      c.scale(sc, sc);
+
+      // 白いミニ写真フレーム
+      c.fillStyle = "#ffffff";
+      c.strokeStyle = "#6e4726";
+      c.lineWidth = 2.5;
+      roundRectPath(c, -38, -35, 76, 70, 7);
+      c.fill();
+      c.stroke();
+
+      c.drawImage(photo.canvas, -33, -30, 66, 60);
+
+      // カラフルな留めピン
+      const pinCols = ["#ff5252", "#34ace0", "#33d9b2", "#ffb142"];
+      c.fillStyle = pinCols[idx % pinCols.length];
+      c.beginPath();
+      c.arc(0, -32, 4.2, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    });
+
+    // 撮影した瞬間、中央の顔から左帯へシュッと飛んで収まるアニメーション
+    flyingPhotos.forEach(fp => {
+      c.save();
+      const ease = 1 - Math.pow(1 - fp.t, 3);
+      const cx0 = fp.x + (fp.destX - fp.x) * ease;
+      const cy0 = fp.y + (fp.destY - fp.y) * ease;
+      const s = 1.9 - 0.9 * ease;
+      c.translate(cx0, cy0);
+      c.rotate(fp.tilt * ease);
+      c.scale(s, s);
+      c.fillStyle = "#ffffff";
+      c.strokeStyle = "#5a3d28";
+      c.lineWidth = 3;
+      roundRectPath(c, -38, -35, 76, 70, 7);
+      c.fill();
+      c.stroke();
+      c.drawImage(fp.canvas, -33, -30, 66, 60);
+      c.restore();
+    });
+
+    c.restore();
+  }
+
+  // 【修正2】細くすっきりした下部コレクション帯（星の空枠を廃止し、使った代用品が左から順に色つきで埋まる）
+  function drawSubstituteCollectionUI(c) {
+    const { x: tx, y: ty, w: tw, h: th } = SUB_BAR;
+    c.save();
+
+    // 高さ54pxのスリムで明るいコレクション帯
+    c.fillStyle = "rgba(255, 251, 238, 0.94)";
+    c.strokeStyle = "#e0a96d";
+    c.lineWidth = 3.2;
+    roundRectPath(c, tx, ty, tw, th, 27);
+    c.fill();
+    c.stroke();
+
+    // 左端の可愛い宝箱バッジアイコン（ここへ集まる目印）
+    c.save();
+    c.translate(tx + 24, ty + th * 0.5);
+    c.fillStyle = "#ffb142";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 2.5;
+    roundRectPath(c, -13, -10, 26, 20, 5);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#fff275";
+    c.beginPath();
+    c.arc(0, 0, 4.5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // 使った代用品の絵が【左から順番に色つきで】ぎっしり埋まっていく！
+    collectedSubOrder.forEach((subId, idx) => {
+      const pos = getSubSlotCenter(idx);
+      const pop = subPopTimers[subId] || 0;
+      const def = SUBSTITUTE_DEFS.find(d => d.id === subId);
+
+      c.save();
+      c.translate(pos.x, pos.y);
+      const s = 1 + pop * 0.38;
+      c.scale(s, s);
+
+      // 色鮮やかな背景メダル
+      c.fillStyle = "#fff3bf";
+      c.strokeStyle = def ? def.color : "#ff9f43";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(0, 0, 21, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+
+      // フルカラーの代用品イラスト
+      drawSubstituteItem(c, subId, 0, 0, 0.56, 0, worldTime, null);
+      c.restore();
+    });
+
+    // 次に埋まる「1枠だけ」に控えめなプラス丸ガイドを表示（大量の星枠は出さない）
+    if (collectedSubOrder.length < SUBSTITUTE_DEFS.length) {
+      const nextPos = getSubSlotCenter(collectedSubOrder.length);
+      c.save();
+      c.translate(nextPos.x, nextPos.y);
+      c.strokeStyle = "rgba(210, 160, 110, 0.55)";
+      c.lineWidth = 2;
+      c.setLineDash([4, 4]);
+      c.beginPath();
+      c.arc(0, 0, 19, 0, Math.PI * 2);
+      c.stroke();
+      c.setLineDash([]);
+      c.strokeStyle = "rgba(210, 160, 110, 0.65)";
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.moveTo(-6, 0);
+      c.lineTo(6, 0);
+      c.moveTo(0, -6);
+      c.lineTo(0, 6);
+      c.stroke();
+      c.restore();
+    }
+
+    // 新しい代用品を使った瞬間、顔から下の帯のスロットへ飛んで埋まるアニメーション
+    flyingSubIcons.forEach(fs => {
+      c.save();
+      const ease = 1 - Math.pow(1 - fs.t, 3);
+      const cx0 = fs.x + (fs.destX - fs.x) * ease;
+      const cy0 = fs.y + (fs.destY - fs.y) * ease - Math.sin(fs.t * Math.PI) * 65;
+      const sc = 1.15 - 0.5 * ease;
+      c.translate(cx0, cy0);
+      drawSubstituteItem(c, fs.kind, 0, 0, sc, 0, worldTime, null);
+      c.restore();
+    });
+
+    c.restore();
+  }
+
+  // 初回操作前の指ドラッグガイド
+  function drawFingerTutorial(c) {
+    if (!tutorialVisible || looseItems.length === 0) return;
+    const sample = looseItems[0];
+    const cyc = (worldTime * 0.65) % 1;
+    const gx = sample.x + (FACE_CX - 66 - sample.x) * cyc;
+    const gy = sample.y + (FACE_CY - 32 - sample.y) * cyc;
+    const alpha = Math.sin(cyc * Math.PI);
+
+    c.save();
+    c.globalAlpha = alpha * 0.85;
+    c.strokeStyle = "#ff9f43";
+    c.lineWidth = 5;
+    c.setLineDash([10, 10]);
+    c.beginPath();
+    c.moveTo(sample.x, sample.y);
+    c.lineTo(FACE_CX - 66, FACE_CY - 32);
+    c.stroke();
+    c.setLineDash([]);
+
+    c.translate(gx + 14, gy + 18);
+    c.fillStyle = "#ffffff";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 4;
+    c.beginPath();
+    c.arc(0, 8, 18, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    roundRectPath(c, -8, -22, 14, 28, 7);
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+
+  // タップした写真を大きく見せるモーダル
+  function drawZoomedPhotoModal(c) {
+    if (!zoomedPhoto) return;
+    c.save();
+    c.fillStyle = "rgba(50, 35, 25, 0.38)";
+    c.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+    c.translate(FACE_CX, FACE_CY);
+    const sc = 1 + Math.sin(worldTime * 4) * 0.015;
+    c.scale(sc, sc);
+    c.fillStyle = "#fffdf8";
+    c.strokeStyle = "#5a3d28";
+    c.lineWidth = 6;
+    roundRectPath(c, -210, -225, 420, 450, 22);
+    c.fill();
+    c.stroke();
+    c.drawImage(zoomedPhoto.canvas, -180, -195, 360, 350);
+
+    c.fillStyle = "#ff6b6b";
+    c.beginPath();
+    c.arc(195, -210, 28, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = "#ffffff";
+    c.lineWidth = 6;
+    c.beginPath();
+    c.moveTo(184, -221);
+    c.lineTo(206, -199);
+    c.moveTo(206, -221);
+    c.lineTo(184, -199);
+    c.stroke();
+    c.restore();
+  }
+
+  // =========================================================
+  // ゲームロジック更新（4回ごとの段階進行・連鎖・写真＆代用品蓄積）
+  // =========================================================
+  function checkStageProgression() {
+    let newIdx = 0;
+    for (let i = 0; i < STAGES.length; i++) {
+      if (pasteCount >= STAGES[i].minPastes) newIdx = i;
+    }
+    if (newIdx !== currentStageIdx) {
+      currentStageIdx = newIdx;
+      stageTransitionFlash = 1.0;
+      SFX.stageChange();
+      // 右上段階バーと窓の周りに祝福パーティクル
+      spawnParticles(STAGE_BAR.x + 41 + currentStageIdx * 56, STAGE_BAR.y + 24, 16, ["#ffe66d", "#ff85c0", "#7bed9f", "#70a1ff"], "star");
+      spawnParticles(290, 210, 12, ["#fff275", "#70d6ff", "#ff9ff3"], "star");
+    }
+  }
+
+  function pasteItemOntoSlot(item, slot) {
+    const prev = faceAttached[slot.id];
+    if (prev) {
+      const wx = FACE_CX + slot.rx;
+      const wy = FACE_CY + slot.ry;
+      if (prev.isOriginal) {
+        spawnEscapedFacePart(slot, wx, wy);
+      } else {
+        spawnSubstituteItem({ x: wx + (Math.random() - 0.5) * 40, y: wy + 60 }, prev.kind);
+      }
+    }
+
+    const lifeBase = slot.baseLife + (item.isOriginal ? 0 : 5);
+    faceAttached[slot.id] = {
+      isOriginal: item.isOriginal,
+      kind: item.kind,
+      life: lifeBase,
+      maxLife: lifeBase,
+      shake: 0,
+      grace: 4.5,
+      popScale: 1.35,
+      tilt: item.isOriginal ? 0 : (Math.random() - 0.5) * 0.36
+    };
+
+    pasteCount++;
+    awakeEnergy = 1.0;
+    happyBounce = 1.0;
+    nopperabouDim = Math.max(0, nopperabouDim - 0.5);
+
+    const dropX = FACE_CX + slot.rx;
+    const dropY = FACE_CY + slot.ry;
+    SFX.paste(pasteCount);
+    spawnParticles(dropX, dropY, 10, ["#ffe66d", "#ff7eb3", "#7bed9f", "#70a1ff"], "star");
+
+    // 【代用品コレクション蓄積】：初めて使った代用品なら左から順のスロットへ飛んで色つき登録！
+    if (!item.isOriginal) {
+      if (!collectedSubOrder.includes(item.kind)) {
+        const targetIndex = collectedSubOrder.length;
+        const dest = getSubSlotCenter(targetIndex);
+        SFX.collect();
+        flyingSubIcons.push({
+          kind: item.kind,
+          x: dropX,
+          y: dropY,
+          destX: dest.x,
+          destY: dest.y,
+          t: 0
+        });
+      } else {
+        // すでに集めた代用品もアイコンがぷるんと弾んで反応する
+        subPopTimers[item.kind] = 0.85;
+      }
+    }
+
+    // 【時間帯ステージ進行チェック（4回ごとに朝→昼→夕方→夜→虹）】
+    checkStageProgression();
+
+    // 【写真コレクション自動撮影】：
+    // 代用品を含んで顔8スロットが全部埋まって「顔が完成」した時、または貼り付け2回ごとに自動でパシャッ！
+    // ※連鎖で他パーツが外れる前に、完成した瞬間の顔を確実に撮影して左帯に溜める
+    const attachedCount = countAttachedParts();
+    const subOnFace = countSubstitutesOnFace();
+    const isCompleteWeirdFace = (attachedCount >= 7 && subOnFace >= 1);
+    if (
+      pasteCount !== lastAutoPhotoPaste &&
+      ((isCompleteWeirdFace && pasteCount - lastAutoPhotoPaste >= 1) || (subOnFace >= 1 && pasteCount % 2 === 0))
+    ) {
+      lastAutoPhotoPaste = pasteCount;
+      takeFacePhoto();
+    }
+
+    // 【連鎖の仕組み】：1つ貼ると近くのパーツも震えて逃げようとする
+    let chainCount = 0;
+    FACE_SLOTS.forEach(other => {
+      if (other.id === slot.id) return;
+      const att = faceAttached[other.id];
+      if (!att) return;
+      const dist = Math.hypot(other.rx - slot.rx, other.ry - slot.ry);
+      if (dist < 148) {
+        att.shake = 0.95;
+        if (att.grace <= 0) {
+          att.life = Math.min(att.life, 1.1 + Math.random() * 1.8);
+          chainCount++;
+        }
+      }
+    });
+    if (chainCount > 0) {
+      SFX.wobble();
+    }
+  }
+
+  function update(dt) {
+    worldTime += dt;
+    const st = STAGES[currentStageIdx];
+
+    if (happyBounce > 0) happyBounce = Math.max(0, happyBounce - dt * 2.4);
+    if (shutterFlash > 0) shutterFlash = Math.max(0, shutterFlash - dt * 2.8);
+    if (stageTransitionFlash > 0) stageTransitionFlash = Math.max(0, stageTransitionFlash - dt * 1.5);
+    if (nopperabouCooldown > 0) nopperabouCooldown = Math.max(0, nopperabouCooldown - dt);
+
+    // 夜ステージの眠気
+    if (st.sleepy) {
+      awakeEnergy = Math.max(0.15, awakeEnergy - dt * 0.095);
+    } else {
+      awakeEnergy = Math.min(1.0, awakeEnergy + dt * 0.4);
+    }
+
+    Object.keys(subPopTimers).forEach(k => {
+      if (subPopTimers[k] > 0) subPopTimers[k] = Math.max(0, subPopTimers[k] - dt * 2.5);
+    });
+    photos.forEach(p => {
+      if (p.popAnim > 0) p.popAnim = Math.max(0, p.popAnim - dt * 2.5);
+    });
+
+    // 飛んでいく写真が左の細い帯に到着して溜まる処理
+    for (let i = flyingPhotos.length - 1; i >= 0; i--) {
+      const fp = flyingPhotos[i];
+      fp.t += dt * 1.9;
+      if (fp.t >= 1) {
+        photos.unshift({
+          canvas: fp.canvas,
+          tilt: fp.tilt,
+          popAnim: 1.0
+        });
+        if (photos.length > 10) photos.pop();
+        flyingPhotos.splice(i, 1);
+      }
+    }
+
+    // 飛んでいく代用品アイコンが下帯に到着して左詰めで埋まる＋新アイテム解禁処理
+    for (let i = flyingSubIcons.length - 1; i >= 0; i--) {
+      const fs = flyingSubIcons[i];
+      fs.t += dt * 2.1;
+      if (fs.t >= 1) {
+        if (!collectedSubOrder.includes(fs.kind)) {
+          collectedSubOrder.push(fs.kind);
+          subPopTimers[fs.kind] = 1.0;
+          spawnParticles(fs.destX, fs.destY, 9, ["#ffe66d", "#ff7eb3", "#48dbfb"], "star");
+
+          // 溜まるほど新しい代用品が解禁されてすぐ部屋に出現！
+          const nowUnlocked = getUnlockedSubstitutes().length;
+          if (nowUnlocked > unlockedCount) {
+            for (let u = unlockedCount; u < nowUnlocked; u++) {
+              const newly = getUnlockedSubstitutes()[u];
+              if (newly) spawnSubstituteItem(null, newly.id);
+            }
+            unlockedCount = nowUnlocked;
+          }
+        }
+        flyingSubIcons.splice(i, 1);
+      }
+    }
+
+    // 顔パーツの寿命と脱走
+    FACE_SLOTS.forEach(slot => {
+      const att = faceAttached[slot.id];
+      if (!att) return;
+
+      if (att.popScale > 1) att.popScale = Math.max(1, att.popScale - dt * 2.6);
+      if (att.grace > 0) att.grace = Math.max(0, att.grace - dt);
+      if (att.shake > 0) att.shake = Math.max(0, att.shake - dt * 1.15);
+
+      att.life -= dt * st.decayRate;
+      if (att.life <= 0) {
+        const wx = FACE_CX + slot.rx;
+        const wy = FACE_CY + slot.ry;
+        if (att.isOriginal) {
+          spawnEscapedFacePart(slot, wx, wy);
+        } else {
+          const spot = randomRoomSpot(true);
+          looseItems.push({
+            uid: Math.random().toString(36).slice(2),
+            isOriginal: false,
+            kind: att.kind,
+            x: wx,
+            y: wy,
+            vx: (spot.x - wx) * 0.6,
+            vy: -90,
+            targetX: spot.x,
+            targetY: spot.y,
+            rot: att.tilt,
+            scale: 1,
+            age: 0,
+            hopPhase: Math.random() * Math.PI * 2
+          });
+        }
+        faceAttached[slot.id] = null;
+        SFX.popOff();
+        spawnParticles(wx, wy, 6, ["#fff3b0", "#ffd6a5"], "circle");
+      }
+    });
+
+    // のっぺらぼう状態（少し暗くなるだけで怖がらせず、すぐ周囲に新しい代用品が出現）
+    if (countAttachedParts() === 0) {
+      nopperabouDim = Math.min(0.25, nopperabouDim + dt * 0.5);
+      if (nopperabouCooldown <= 0) {
+        nopperabouCooldown = 4.5;
+        SFX.nopperabou();
+        for (let k = 0; k < 4; k++) {
+          const ang = (Math.PI * 2 * k) / 4 + 0.4;
+          const px = Math.max(150, Math.min(1210, FACE_CX + Math.cos(ang) * 265));
+          const py = Math.max(240, Math.min(785, FACE_CY + Math.sin(ang) * 195));
+          spawnSubstituteItem({ x: px, y: py });
+          spawnParticles(px, py, 7, ["#ffe66d", "#a8e6cf", "#ffd3b6"], "star");
+        }
+      }
+    } else {
+      nopperabouDim = Math.max(0, nopperabouDim - dt * 0.8);
+    }
+
+    // 部屋内の代用品数の維持
+    let subLooseCount = 0;
+    looseItems.forEach(it => {
+      if (!it.isOriginal) subLooseCount++;
+    });
+    if (subLooseCount < st.targetItems && Math.random() < dt * 2.6) {
+      spawnSubstituteItem();
+    }
+    if (looseItems.length > 22) {
+      const idx = looseItems.findIndex(it => it !== dragItem && it.age > 8);
+      if (idx !== -1) looseItems.splice(idx, 1);
+    }
+
+    // 部屋に落ちている・端へ逃げているアイテムの動き
+    looseItems.forEach(it => {
+      if (it === dragItem) return;
+      it.age += dt;
+      if (it.scale < 1) it.scale = Math.min(1, it.scale + dt * 3.8);
+
+      const dx = it.targetX - it.x;
+      const dy = it.targetY - it.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 6) {
+        const spd = (it.isOriginal ? 105 : 85) * st.escapeSpeed;
+        it.x += (dx / dist) * Math.min(dist, spd * dt);
+        it.y += (dy / dist) * Math.min(dist, spd * dt);
+      } else if (it.isOriginal) {
+        it.hopPhase += dt * 4.2 * st.escapeSpeed;
+        if (Math.random() < dt * 0.45) {
+          it.targetX = Math.max(135, Math.min(1225, it.targetX + (Math.random() - 0.5) * 90));
+          it.targetY = Math.max(230, Math.min(790, it.targetY + (Math.random() - 0.5) * 80));
+          if (Math.hypot(it.targetX - FACE_CX, it.targetY - FACE_CY) < 250) {
+            it.targetX = it.x < FACE_CX ? 200 : 1080;
+          }
+        }
+      } else {
+        it.hopPhase += dt * 2.2;
+      }
+    });
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 210 * dt;
+      p.rot += dt * 3;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // =========================================================
+  // メイン描画
+  // =========================================================
+  function render() {
+    ctx.save();
+    ctx.fillStyle = STAGES[currentStageIdx].wallBot;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. 部屋・窓からの時間帯光線・家具・飾り
+    drawRoom(ctx);
+
+    // 2. 時間帯の空気色ベール
+    ctx.fillStyle = STAGES[currentStageIdx].ambientTint;
+    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+    // 3. 中央の大きな顔
+    drawCharacterFace(ctx, FACE_CX, FACE_CY, false);
+
+    // 4. 周囲の代用品と逃げるパーツ
+    looseItems.forEach(it => {
+      if (it === dragItem) return;
+      const hopY = it.isOriginal
+        ? -Math.abs(Math.sin(it.hopPhase)) * 11
+        : Math.sin(it.hopPhase) * 3.5;
+
+      ctx.fillStyle = "rgba(70, 45, 28, 0.17)";
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 24, 24 * it.scale, 8 * it.scale, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (it.isOriginal) {
+        const wobRot = Math.sin(it.hopPhase * 1.3) * 0.12;
+        ctx.save();
+        ctx.translate(it.x, it.y + hopY);
+        ctx.rotate(wobRot);
+        drawOriginalPart(ctx, it.kind, 0, 0, it.scale, worldTime, false);
+        ctx.restore();
+      } else {
+        drawSubstituteItem(ctx, it.kind, it.x, it.y + hopY, it.scale, it.rot, worldTime, null);
+      }
+    });
+
+    // 5. のっぺらぼう時の優しい微暗転
+    if (nopperabouDim > 0.005) {
+      ctx.fillStyle = `rgba(42, 38, 78, ${nopperabouDim})`;
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    }
+
+    // 6. 段階切り替わり時の柔らかい光エフェクト
+    if (stageTransitionFlash > 0) {
+      ctx.fillStyle = `rgba(255, 245, 200, ${stageTransitionFlash * 0.22})`;
+      ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    }
+
+    // 7. 改善された3つのスリムUI
+    drawStageProgressUI(ctx);
+    drawPhotoCollectionUI(ctx);
+    drawSubstituteCollectionUI(ctx);
+
+    // 8. ドラッグ中アイテム
+    if (dragItem) {
+      ctx.fillStyle = "rgba(70, 45, 28, 0.22)";
+      ctx.beginPath();
+      ctx.ellipse(dragItem.x, dragItem.y + 34, 30, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (dragItem.isOriginal) {
+        drawOriginalPart(ctx, dragItem.kind, dragItem.x, dragItem.y, 1.25, worldTime, false);
+      } else {
+        drawSubstituteItem(ctx, dragItem.kind, dragItem.x, dragItem.y, 1.28, dragItem.rot * 0.5, worldTime, null);
+      }
+    }
+
+    // 9. パーティクル
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      if (p.style === "star") {
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const r = k % 2 === 0 ? p.size : p.size * 0.45;
+          const a = (k * Math.PI) / 5;
+          if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        cCircle(ctx, p.size * 0.6);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    if (shutterFlash > 0) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${shutterFlash * 0.65})`;
+      ctx.lineWidth = 20;
+      ctx.strokeRect(0, 0, LOGICAL_W, LOGICAL_H);
+    }
+
+    drawFingerTutorial(ctx);
+    drawZoomedPhotoModal(ctx);
+
+    ctx.restore();
+  }
+
+  function cCircle(c, r) {
+    c.arc(0, 0, r, 0, Math.PI * 2);
+  }
+
+  // =========================================================
+  // タップ＆ドラッグ操作
+  // =========================================================
+  function toLogicalCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = canvas.width / Math.max(1, rect.width);
+    const px = (clientX - rect.left) * dpr;
+    const py = (clientY - rect.top) * dpr;
+    return {
+      x: (px - viewOffsetX) / viewScale,
+      y: (py - viewOffsetY) / viewScale
+    };
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    initAudio();
+    tutorialVisible = false;
+
+    const pt = toLogicalCoords(e.clientX, e.clientY);
+
+    if (zoomedPhoto) {
+      zoomedPhoto = null;
+      SFX.grab();
+      return;
+    }
+
+    // 左上のカメラボタンタップでいつでも撮影
+    if (
+      pt.x >= CAM_BTN.x - 6 && pt.x <= CAM_BTN.x + CAM_BTN.w + 6 &&
+      pt.y >= CAM_BTN.y - 6 && pt.y <= CAM_BTN.y + CAM_BTN.h + 6
+    ) {
+      takeFacePhoto();
+      return;
+    }
+
+    // 左の細い写真帯に溜まったミニ写真をタップすると大きく拡大表示
+    if (
+      pt.x >= PHOTO_STRIP.x && pt.x <= PHOTO_STRIP.x + PHOTO_STRIP.w &&
+      pt.y >= 88 && pt.y <= PHOTO_STRIP.y + PHOTO_STRIP.h
+    ) {
+      const idx = Math.floor((pt.y - 88) / 78);
+      if (photos[idx]) {
+        zoomedPhoto = photos[idx];
+        SFX.grab();
+        return;
+      }
+    }
+
+    if (activePointerId !== null) return;
+
+    // 部屋内のアイテムを掴む（5歳児向けに半径72pxの広い判定）
+    let bestItem = null;
+    let bestDist = 72;
+    for (let i = looseItems.length - 1; i >= 0; i--) {
+      const it = looseItems[i];
+      const d = Math.hypot(pt.x - it.x, pt.y - it.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestItem = it;
+      }
+    }
+
+    if (bestItem) {
+      activePointerId = e.pointerId;
+      dragItem = bestItem;
+      dragOffsetX = bestItem.x - pt.x;
+      dragOffsetY = bestItem.y - pt.y;
+      const idx = looseItems.indexOf(bestItem);
+      if (idx !== -1) {
+        looseItems.splice(idx, 1);
+        looseItems.push(bestItem);
+      }
+      SFX.grab();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      return;
+    }
+
+    // 顔タップでニコニコ跳ねる
+    if (Math.hypot(pt.x - FACE_CX, pt.y - FACE_CY) < FACE_R) {
+      happyBounce = 1.0;
+      awakeEnergy = Math.min(1.0, awakeEnergy + 0.35);
+      SFX.grab();
+      spawnParticles(pt.x, pt.y, 5, ["#ffe66d", "#ff9ff3"], "star");
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== activePointerId || !dragItem) return;
+    e.preventDefault();
+    const pt = toLogicalCoords(e.clientX, e.clientY);
+    dragItem.x = Math.max(40, Math.min(LOGICAL_W - 40, pt.x + dragOffsetX));
+    dragItem.y = Math.max(40, Math.min(LOGICAL_H - 40, pt.y + dragOffsetY));
+  }, { passive: false });
+
+  function finishDrag(e) {
+    if (e.pointerId !== activePointerId || !dragItem) return;
+    e.preventDefault();
+    const item = dragItem;
+    dragItem = null;
+    activePointerId = null;
+
+    const distToFace = Math.hypot(item.x - FACE_CX, item.y - FACE_CY);
+    if (distToFace < FACE_R + 50) {
+      let nearestSlot = null;
+      let minD = Infinity;
+      FACE_SLOTS.forEach(slot => {
+        const sx = FACE_CX + slot.rx;
+        const sy = FACE_CY + slot.ry;
+        const occupiedPenalty = faceAttached[slot.id] ? 24 : 0;
+        const d = Math.hypot(item.x - sx, item.y - sy) + occupiedPenalty;
+        if (d < minD) {
+          minD = d;
+          nearestSlot = slot;
+        }
+      });
+
+      if (nearestSlot) {
+        const idx = looseItems.indexOf(item);
+        if (idx !== -1) looseItems.splice(idx, 1);
+        pasteItemOntoSlot(item, nearestSlot);
+        return;
+      }
+    }
+
+    item.targetX = Math.max(135, Math.min(1225, item.x));
+    item.targetY = Math.max(230, Math.min(795, item.y));
+  }
+
+  canvas.addEventListener("pointerup", finishDrag, { passive: false });
+  canvas.addEventListener("pointercancel", finishDrag, { passive: false });
+
+  document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+
+  // =========================================================
+  // メインループ開始
+  // =========================================================
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
