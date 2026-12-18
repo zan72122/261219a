@@ -1,0 +1,3112 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>からあげ どこまでも やまもり</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #fce6bd;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  #gameCanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // iPad Pro 2020 横画面比率に最適な仮想解像度
+  const VW = 1280;
+  const VH = 860;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  // 永続痕跡レイヤー（油だまり ＆ 崩れ唐揚げの山の奥層）
+  const bakedOilCanvas = document.createElement('canvas');
+  bakedOilCanvas.width = VW;
+  bakedOilCanvas.height = VH;
+  const bakedOilCtx = bakedOilCanvas.getContext('2d');
+
+  const bakedPileCanvas = document.createElement('canvas');
+  bakedPileCanvas.width = VW;
+  bakedPileCanvas.height = VH;
+  const bakedPileCtx = bakedPileCanvas.getContext('2d');
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / VW, h / VH);
+    viewOffsetX = (w - VW * viewScale) * 0.5;
+    viewOffsetY = (h - VH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================
+  // Web Audio API 効果音（外部リソース完全不使用）
+  // =========================================================
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playTone(freq, endFreq, duration, type = 'sine', gainVal = 0.14, delay = 0) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(25, endFreq), now + duration);
+    }
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(gainVal, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  function playSizzle(duration = 0.15, gainVal = 0.06) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime;
+    const len = Math.floor(audioCtx.sampleRate * duration);
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.45));
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const flt = audioCtx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.value = 3100;
+    flt.Q.value = 1.1;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(gainVal, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    src.connect(flt);
+    flt.connect(gain);
+    gain.connect(audioCtx.destination);
+    src.start(now);
+  }
+
+  const NOTES = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99, 880.00, 1046.50];
+
+  function sfxGrab() { playTone(340, 560, 0.09, 'sine', 0.13); }
+  function sfxStack(lv) {
+    const n = NOTES[Math.min(NOTES.length - 1, Math.max(0, lv % NOTES.length))];
+    const oct = lv >= 10 ? 1.25 : 1.0;
+    playTone(n * oct, n * oct * 1.13, 0.17, 'triangle', 0.16);
+    playSizzle(0.14, 0.055);
+  }
+  function sfxDrip() { playTone(980, 1520, 0.08, 'sine', 0.06); }
+  function sfxSlip(delay = 0) { playTone(680, 230, 0.2, 'sine', 0.13, delay); }
+  function sfxPileHop(idx) {
+    const n = NOTES[(idx * 2) % NOTES.length];
+    playTone(n * 1.4, n * 1.5, 0.14, 'triangle', 0.11);
+  }
+  function sfxStageUp() {
+    [523.25, 659.25, 783.99, 1046.50, 1318.51].forEach((n, i) => {
+      playTone(n, n * 1.03, 0.34, 'triangle', 0.15, i * 0.065);
+    });
+  }
+  function sfxRecordStamp() {
+    playTone(880, 1320, 0.14, 'triangle', 0.14, 0);
+    playTone(1320, 1760, 0.22, 'sine', 0.15, 0.07);
+  }
+  function sfxBoing() { playTone(260, 510, 0.16, 'sine', 0.12); }
+  function sfxSquirt() { playTone(410, 790, 0.19, 'sawtooth', 0.06); }
+
+  // =========================================================
+  // レイアウト定数（修正1：中央の空白を解消！積む皿と唐揚げ大ザルを中央近くに大きく配置）
+  // =========================================================
+  const PLATE_CX = 535;         // 積む皿（中央やや左に大きく配置）
+  const PLATE_BASE_Y = 665;
+  const BASKET_CX = 895;        // 唐揚げが出る特大ザル（積む皿のすぐ右隣！短いドラッグで届く！）
+  const BASKET_CY = 675;
+  const GARNISH_TRAY_CX = 250;  // お飾りバスケット（積む皿のすぐ左手前）
+  const GARNISH_TRAY_CY = 755;
+
+  // 左右の「崩れた唐揚げが転がって溜まる山」スポット（テーブル中央寄りで見やすい！）
+  const PILE_LEFT_CX = 285;
+  const PILE_RIGHT_CX = 720;
+
+  // =========================================================
+  // ゲーム状態管理（修正2・追加層：1分以内の短い遊びで4段階変化＆連鎖崩れ＆蓄積山がすべて届く！）
+  // =========================================================
+  let globalTime = 0;
+  let lastInputTime = 0;
+
+  // 段階：1=小皿, 2=大皿(4個〜), 3=2段重ね皿(9個〜), 4=テーブル全体が盛り場(16個〜)
+  // ※1分以内の短いプレイ（15〜18個積むだけ）で確実に全段階に到達！
+  let stage = 1;
+  let stageAnimBounce = 0;
+  let totalStackedEver = 0;
+  let fallenPileCount = 0;
+  let bakedPileCount = 0;
+
+  // タワー傾き・油垂れ・連鎖管理
+  let towerTilt = 0;
+  let targetTowerTilt = 0;
+  let towerSwayPhase = 0;
+  let dripTimer = 0;
+  let chainActiveCooldown = 0;
+
+  // 修正3：左の高さ記録ゲージ（8段階・1個積んだ時点からすぐスタンプが溜まり始める！）
+  // 未達成の段もうっすら可愛い見本シルエットが見え、達成すると鮮やかなミニタワー絵スタンプがポンと溜まる！
+  const RECORD_LEVELS = [
+    { h: 42,  unlocked: false, popAnim: 0, count: 1 }, // 1段積むだけで最初のスタンプ獲得！
+    { h: 95,  unlocked: false, popAnim: 0, count: 2 },
+    { h: 150, unlocked: false, popAnim: 0, count: 3 },
+    { h: 205, unlocked: false, popAnim: 0, count: 4 },
+    { h: 260, unlocked: false, popAnim: 0, count: 5 },
+    { h: 315, unlocked: false, popAnim: 0, count: 6 },
+    { h: 370, unlocked: false, popAnim: 0, count: 7 },
+    { h: 430, unlocked: false, popAnim: 0, count: 8 }
+  ];
+  let maxTowerHeightPx = 0;
+  let currentTowerHeightPx = 0;
+
+  // オブジェクト配列
+  const karaages = [];
+  const garnishes = [];
+  const oilDrops = [];
+  const oilPuddles = [];
+  const slipLinks = [];      // 1つ滑ると隣も滑る「油の連鎖リング＆ライン」の視覚エフェクト！
+  const steams = [];
+  const sparkles = [];
+  const mayoSquiggles = [];
+
+  let nextId = 1;
+
+  // ステージごとの皿の受け面
+  function getStageSurfaces() {
+    if (stage === 1) {
+      // (1) 小さな皿（3〜4個ですぐ皿からはみ出す！）
+      return [
+        { y: PLATE_BASE_Y - 14, halfW: 96, catchHalfW: 155, tier: 0 }
+      ];
+    } else if (stage === 2) {
+      // (2) 大きな絵付け皿
+      return [
+        { y: PLATE_BASE_Y - 18, halfW: 175, catchHalfW: 230, tier: 0 }
+      ];
+    } else if (stage === 3) {
+      // (3) 豪華な2段重ね皿
+      return [
+        { y: PLATE_BASE_Y - 168, halfW: 132, catchHalfW: 185, tier: 1 },
+        { y: PLATE_BASE_Y - 18,  halfW: 200, catchHalfW: 255, tier: 0 }
+      ];
+    } else {
+      // (4) テーブル全体が黄金の盛り場になる！
+      return [
+        { y: PLATE_BASE_Y - 168, halfW: 145, catchHalfW: 195, tier: 1 },
+        { y: PLATE_BASE_Y - 12,  halfW: 360, catchHalfW: 410, tier: 0 }
+      ];
+    }
+  }
+
+  // 崩れた唐揚げがテーブルに溜まるほど次の唐揚げが大きくなる蓄積（速く大きく実感！）
+  function getNextKaraageScale() {
+    // 1個崩れるごとに+4.5%成長！10〜15個崩れるだけでド迫力のジャンボ唐揚げ（最大1.85倍）に！
+    return 1.0 + Math.min(0.85, fallenPileCount * 0.045);
+  }
+
+  // =========================================================
+  // テーブルの食べ物・飲み物（10個：中央を囲む賑やかなパーティー配置）
+  // =========================================================
+  const tableFoods = [
+    { id: 'soup',      x: 200,  y: 342, r: 46, bounce: 0 }, // 1. コーンスープ
+    { id: 'onigiri',   x: 332,  y: 330, r: 50, bounce: 0 }, // 2. 三角おにぎり皿
+    { id: 'potsalad',  x: 472,  y: 322, r: 46, bounce: 0 }, // 3. ポテトサラダ鉢
+    { id: 'edamame',   x: 615,  y: 322, r: 46, bounce: 0 }, // 4. 枝豆小鉢
+    { id: 'tomato',    x: 752,  y: 328, r: 44, bounce: 0 }, // 5. ミニトマト小鉢
+    { id: 'mugicha',   x: 1020, y: 326, r: 46, bounce: 0 }, // 6. 麦茶コップ
+    { id: 'orange',    x: 1152, y: 348, r: 46, bounce: 0 }, // 7. オレンジジュース
+    { id: 'pudding',   x: 185,  y: 470, r: 45, bounce: 0 }, // 8. ぷるぷるプリン
+    { id: 'lemonDish', x: 1165, y: 488, r: 45, bounce: 0 }, // 9. レモン絞り皿
+    { id: 'mayo',      x: 1158, y: 635, r: 48, bounce: 0 }  // 10. マヨネーズボトル
+  ];
+
+  // =========================================================
+  // 飾り 16種類の生成
+  // =========================================================
+  function createGarnish(type, x, y, state = 'basket') {
+    return {
+      id: nextId++,
+      isGarnish: true,
+      type: type % 16,
+      x,
+      y,
+      r: 20,
+      angle: (Math.random() - 0.5) * 0.5,
+      scale: 1.05 + Math.random() * 0.2,
+      state, // 'basket', 'dragged', 'flying', 'attached', 'tableDecor'
+      hostId: null,
+      offsetX: 0,
+      offsetY: 0,
+      flyT: 0,
+      flyStartX: x,
+      flyStartY: y,
+      flyTargetX: x,
+      flyTargetY: y
+    };
+  }
+
+  // =========================================================
+  // 唐揚げの生成（修正2：基本サイズを大きくぷっくりボリュームアップ！高さがぐんぐん伸びる！）
+  // =========================================================
+  function createKaraage(x, y, state = 'basket', customScale = null) {
+    const sizeScale = customScale !== null ? customScale : getNextKaraageScale();
+    // 前回より一回り大きくジューシーなサイズ（38〜45px × 31〜37px）でタワーが速く高く育つ！
+    const baseRx = (38 + Math.random() * 7) * sizeScale;
+    const baseRy = (31 + Math.random() * 6) * sizeScale;
+
+    const lobes = [];
+    const lobeCount = 9;
+    for (let i = 0; i < lobeCount; i++) {
+      const a = (i / lobeCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.26;
+      lobes.push({
+        ang: a,
+        dist: 0.72 + Math.random() * 0.16,
+        rad: 0.37 + Math.random() * 0.13
+      });
+    }
+
+    const flakes = [];
+    for (let i = 0; i < 6; i++) {
+      flakes.push({
+        ox: (Math.random() - 0.5) * 0.92,
+        oy: (Math.random() - 0.5) * 0.82,
+        r: 0.09 + Math.random() * 0.09,
+        light: i % 2 === 0
+      });
+    }
+
+    const hueShift = Math.floor(Math.random() * 3);
+    const colors = [
+      { hi: '#ffd76e', mid: '#ea9628', low: '#b95d12', rim: '#8f4108' },
+      { hi: '#ffce5c', mid: '#e0891e', low: '#ad530e', rim: '#853a06' },
+      { hi: '#ffe382', mid: '#f0a234', low: '#c26818', rim: '#96480a' }
+    ][hueShift];
+
+    return {
+      id: nextId++,
+      isGarnish: false,
+      x,
+      y,
+      baseX: x,
+      baseY: y,
+      renderX: x,
+      renderY: y,
+      vx: 0,
+      vy: 0,
+      rx: baseRx,
+      ry: baseRy,
+      r: (baseRx + baseRy) * 0.5,
+      sizeScale,
+      angle: (Math.random() - 0.5) * 0.65,
+      va: 0,
+      lobes,
+      flakes,
+      colors,
+      state, // 'basket', 'dragged', 'flying', 'tower', 'sliding', 'tablePile'
+      oiliness: 0.24 + Math.random() * 0.16,
+      sizzlePhase: Math.random() * Math.PI * 2,
+      bounceScale: 1,
+      bounceVel: 0,
+      tier: 0,
+      slipTimer: -1,
+      slipWarningGlow: 0,
+      pendingSlipDir: 1,
+      flyT: 0,
+      flyStartX: x,
+      flyStartY: y,
+      flyTargetX: x,
+      flyTargetY: y,
+      hasMayo: false
+    };
+  }
+
+  // =========================================================
+  // 油・湯気・連鎖リング・キラキラ生成
+  // =========================================================
+  function spawnOilDrop(x, y, vx = 0, big = false) {
+    if (oilDrops.length > 95) return;
+    oilDrops.push({
+      x,
+      y,
+      vx: vx + (Math.random() - 0.5) * 22,
+      vy: 35 + Math.random() * 45,
+      r: (big ? 8.5 : 6.0) + Math.random() * 3.5,
+      life: 3.0
+    });
+  }
+
+  function spawnOilPuddle(x, y, rx = 24, ry = 9) {
+    oilPuddles.push({
+      x,
+      y,
+      rx: rx * 0.4,
+      ry: ry * 0.4,
+      targetRx: rx * (0.95 + Math.random() * 0.45),
+      targetRy: ry * (0.95 + Math.random() * 0.4),
+      alpha: 0.68,
+      shimmer: Math.random() * Math.PI * 2
+    });
+    if (oilPuddles.length > 85) {
+      const old = oilPuddles.shift();
+      drawSingleOilPuddle(bakedOilCtx, old, 0);
+    }
+  }
+
+  // 1つ滑ると隣も滑る「連鎖の伝播」が一目で分かるゴールデン油ウェーブエフェクト！
+  function spawnSlipLink(x1, y1, x2, y2) {
+    slipLinks.push({
+      x1, y1, x2, y2,
+      life: 1.0
+    });
+  }
+
+  function spawnSteam(x, y, scale = 1) {
+    if (steams.length > 120) return;
+    steams.push({
+      x: x + (Math.random() - 0.5) * 28,
+      y: y - 8,
+      vx: (Math.random() - 0.5) * 18,
+      vy: -(32 + Math.random() * 36),
+      r: (12 + Math.random() * 13) * scale,
+      alpha: 0.46 + Math.random() * 0.18,
+      phase: Math.random() * Math.PI * 2,
+      life: 1.0,
+      decay: 0.34 + Math.random() * 0.2
+    });
+  }
+
+  function spawnSparkles(x, y, count = 8, kind = 'gold') {
+    const palette = kind === 'lemon'
+      ? ['#fff78c', '#ffe135', '#ffffff', '#c5f987']
+      : ['#ffe066', '#ff9f1c', '#ffffff', '#70e000', '#ff6b6b'];
+    for (let i = 0; i < count; i++) {
+      if (sparkles.length > 190) break;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 65 + Math.random() * 195;
+      sparkles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 75,
+        r: 4.5 + Math.random() * 6.5,
+        color: palette[i % palette.length],
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 8,
+        life: 1.0,
+        star: i % 2 === 0
+      });
+    }
+  }
+
+  // =========================================================
+  // 店員さん（ニコニココックさん）の自律AI
+  // =========================================================
+  const chef = {
+    x: 880,
+    baseY: 236,
+    targetX: 880,
+    state: 'frying',
+    timer: 2.0,
+    bobPhase: 0,
+    waveTimer: 0,
+    carryingCount: 0,
+    carryScale: 1.0
+  };
+
+  function replenishBasket(count = 5) {
+    const inBasket = karaages.filter(k => k.state === 'basket');
+    const need = Math.max(0, 12 - inBasket.length);
+    const addNum = Math.min(need, count);
+    for (let i = 0; i < addNum; i++) {
+      const col = (inBasket.length + i) % 4;
+      const row = Math.floor((inBasket.length + i) / 4);
+      const kx = BASKET_CX + (col - 1.5) * 52 + (Math.random() - 0.5) * 18;
+      const ky = BASKET_CY + 14 - row * 24 + (Math.random() - 0.5) * 10;
+      const k = createKaraage(kx, ky, 'basket');
+      k.bounceScale = 0.35;
+      k.bounceVel = 8.5;
+      karaages.push(k);
+    }
+  }
+
+  function replenishGarnishTray() {
+    const inTray = garnishes.filter(g => g.state === 'basket');
+    if (inTray.length < 10) {
+      const needed = 10 - inTray.length;
+      for (let i = 0; i < needed; i++) {
+        const type = Math.floor(Math.random() * 16);
+        const gx = GARNISH_TRAY_CX + (Math.random() - 0.5) * 115;
+        const gy = GARNISH_TRAY_CY + (Math.random() - 0.5) * 44;
+        garnishes.push(createGarnish(type, gx, gy, 'basket'));
+      }
+    }
+  }
+
+  // =========================================================
+  // 初期ワールド構築（最初から中央が唐揚げと皿でぎっしり賑やか！高さ記録1段目も即点灯！）
+  // =========================================================
+  function initWorld() {
+    // 特大ザルに揚げたて唐揚げ12個を山盛り配置
+    replenishBasket(12);
+
+    // 最初から皿の上に唐揚げ2個を積んでおく（開始直後に左の記録ゲージ1段目スタンプも点灯！）
+    const k1 = createKaraage(PLATE_CX - 22, PLATE_BASE_Y - 34, 'tower', 1.0);
+    const k2 = createKaraage(PLATE_CX + 18, PLATE_BASE_Y - 58, 'tower', 1.0);
+    karaages.push(k1, k2);
+
+    // 飾り16種類以上（バスケット12個＋テーブル・皿周り10個＝計22個！）
+    for (let t = 0; t < 12; t++) {
+      const gx = GARNISH_TRAY_CX + ((t % 4) - 1.5) * 34 + (Math.random() - 0.5) * 8;
+      const gy = GARNISH_TRAY_CY + (Math.floor(t / 4) - 1) * 18;
+      garnishes.push(createGarnish(t, gx, gy, 'basket'));
+    }
+    const tablePresetGarnishes = [
+      { t: 10, x: PLATE_CX - 68, y: PLATE_BASE_Y - 18 },
+      { t: 10, x: PLATE_CX + 68, y: PLATE_BASE_Y - 18 },
+      { t: 0,  x: PLATE_CX - 52, y: PLATE_BASE_Y - 24 },
+      { t: 1,  x: PLATE_CX + 56, y: PLATE_BASE_Y - 24 },
+      { t: 3,  x: 385, y: 590 },
+      { t: 4,  x: 418, y: 618 },
+      { t: 12, x: 675, y: 605 },
+      { t: 15, x: 705, y: 582 },
+      { t: 7,  x: 350, y: 465 },
+      { t: 9,  x: 845, y: 465 }
+    ];
+    tablePresetGarnishes.forEach((p, idx) => {
+      garnishes.push(createGarnish((p.t + idx) % 16, p.x, p.y, 'tableDecor'));
+    });
+
+    // 最初の高さ記録計算を即時反映して左ゲージ1段目にミニタワー絵を点灯させる
+    maxTowerHeightPx = 56;
+    RECORD_LEVELS[0].unlocked = true;
+    RECORD_LEVELS[0].popAnim = 0.8;
+  }
+
+  // =========================================================
+  // タワー盛り付け・行き先ターゲット計算（修正1：光る輪と点線ガイドの着地点！）
+  // =========================================================
+  function getTowerKaraages() {
+    return karaages.filter(k => k.state === 'tower');
+  }
+
+  // 光る輪（ターゲットリング）を表示する「次に積むと気持ちいい頂上スポット」を計算
+  function getRecommendedTargetSpot() {
+    const towerList = getTowerKaraages();
+    if (towerList.length === 0) {
+      const ty = stage === 3 ? PLATE_BASE_Y - 190 : PLATE_BASE_Y - 42;
+      return { x: PLATE_CX, y: ty };
+    }
+    let topK = towerList[0];
+    for (let i = 1; i < towerList.length; i++) {
+      if (towerList[i].renderY < topK.renderY) topK = towerList[i];
+    }
+    return {
+      x: topK.renderX,
+      y: Math.max(78, topK.renderY - topK.ry * 1.15)
+    };
+  }
+
+  function findLandingSpot(dropX, dropY, kRadius) {
+    const surfaces = getStageSurfaces();
+    const towerList = getTowerKaraages();
+
+    let bestY = Infinity;
+    let bestX = dropX;
+    let bestTier = 0;
+    let landedOnKaraage = false;
+
+    for (let i = 0; i < towerList.length; i++) {
+      const tk = towerList[i];
+      const dx = dropX - tk.renderX;
+      const reach = (tk.rx + kRadius * 0.92) * 1.08;
+      if (Math.abs(dx) < reach && dropY <= tk.renderY + tk.ry * 1.05) {
+        const overlapRatio = Math.min(0.92, Math.abs(dx) / reach);
+        // しっかり上に積み上がってタワーがグングン高くなる係数！
+        const stackOffsetY = (tk.ry + kRadius * 0.86) * Math.sqrt(1 - overlapRatio * overlapRatio * 0.45);
+        const candidateY = tk.baseY - stackOffsetY;
+        if (candidateY < bestY) {
+          bestY = candidateY;
+          bestX = tk.baseX + dx * 0.85;
+          bestTier = tk.tier;
+          landedOnKaraage = true;
+        }
+      }
+    }
+
+    if (landedOnKaraage) {
+      return { landed: true, baseX: bestX, baseY: bestY, tier: bestTier };
+    }
+
+    // 皿のサーフェスへの着地（皿からはみ出しても余裕で乗る広いキャッチ幅！）
+    for (let s = 0; s < surfaces.length; s++) {
+      const surf = surfaces[s];
+      if (Math.abs(dropX - PLATE_CX) <= surf.catchHalfW && dropY <= surf.y + 90) {
+        if (s === 0 && surfaces.length > 1 && dropY > surf.y + 55) continue;
+        return {
+          landed: true,
+          baseX: dropX,
+          baseY: surf.y - kRadius * 0.62,
+          tier: surf.tier
+        };
+      }
+    }
+    return { landed: false };
+  }
+
+  function registerKaraageStacked(k) {
+    totalStackedEver++;
+    k.bounceScale = 1.32;
+    k.bounceVel = -6.5;
+    const towerCount = getTowerKaraages().length;
+    sfxStack(towerCount);
+
+    // 積むほど湯気と油のツヤがどんどん増える！
+    const steamBurst = Math.min(7, 3 + Math.floor(towerCount * 0.35));
+    for (let i = 0; i < steamBurst; i++) {
+      spawnSteam(k.renderX, k.renderY, 1.05 + Math.min(1.1, towerCount * 0.05));
+    }
+    spawnOilPuddle(
+      PLATE_CX + (k.baseX - PLATE_CX) * 0.65,
+      PLATE_BASE_Y - 8 + (Math.random() - 0.5) * 16,
+      22,
+      8
+    );
+
+    // 積んだ衝撃で上の油がジュワッと1滴垂れて、タワーのライブ感を高める
+    if (towerCount >= 4) {
+      spawnOilDrop(k.renderX + (Math.random() - 0.5) * 20, k.renderY + k.ry * 0.7, 0, true);
+    }
+
+    // 1分以内の短い遊びで確実に届く4段階の自動進化！
+    // (1)小皿 → (2)4個で大皿 → (3)9個で2段重ね皿 → (4)16個でテーブル全体が盛り場！
+    if (stage === 1 && totalStackedEver >= 4) {
+      advanceStage(2);
+    } else if (stage === 2 && totalStackedEver >= 9) {
+      advanceStage(3);
+    } else if (stage === 3 && totalStackedEver >= 16) {
+      advanceStage(4);
+    }
+
+    if (karaages.filter(item => item.state === 'basket').length <= 6) {
+      replenishBasket(5);
+    }
+  }
+
+  function advanceStage(newStage) {
+    stage = newStage;
+    stageAnimBounce = 1.0;
+    sfxStageUp();
+    spawnSparkles(PLATE_CX, PLATE_BASE_Y - 95, 30, 'gold');
+
+    // 進化のお祝いに可愛い飾りがヒラヒラ舞い降りる！
+    for (let i = 0; i < 4; i++) {
+      const gType = (newStage * 4 + i) % 16;
+      const g = createGarnish(gType, PLATE_CX + (i - 1.5) * 80, 120 - i * 25, 'flying');
+      g.flyStartX = g.x;
+      g.flyStartY = g.y;
+      g.flyTargetX = PLATE_CX + (i - 1.5) * 60;
+      g.flyTargetY = PLATE_BASE_Y - 65 - Math.random() * 85;
+      g.flyT = 0;
+      garnishes.push(g);
+    }
+
+    getTowerKaraages().forEach(tk => {
+      tk.bounceScale = 1.26;
+    });
+  }
+
+  function launchKaraageToTower(k) {
+    const spot = getRecommendedTargetSpot();
+    const spread = stage === 4 ? 75 : 48;
+    // 自然な傾きと崩壊ドラマが生まれるように少し左右に散らして乗せる
+    const offsetBias = (Math.random() - 0.44) * spread;
+
+    k.state = 'flying';
+    k.flyT = 0;
+    k.flyStartX = k.x;
+    k.flyStartY = k.y;
+    k.flyTargetX = spot.x + offsetBias;
+    k.flyTargetY = spot.y;
+    sfxGrab();
+  }
+
+  // =========================================================
+  // 修正2：目で見える豪快な連鎖崩れ！（油が垂れる → 下が光って滑る → 隣へ油リングが伝播して次々滑る！）
+  // =========================================================
+  function triggerSlip(seedKaraage, dir) {
+    if (seedKaraage.state !== 'tower') return;
+
+    const towerList = getTowerKaraages();
+    const slipDir = dir !== 0 ? dir : (Math.random() < 0.5 ? -1 : 1);
+
+    // 1. 起点となった下の唐揚げが大きな油しぶきを上げてツルッと滑る！
+    sfxSlip(0);
+    spawnSparkles(seedKaraage.renderX, seedKaraage.renderY, 7, 'lemon');
+    makeKaraageSlide(seedKaraage, slipDir, 1.15);
+
+    // 2. 隣の唐揚げ → さらにその隣＆上の唐揚げへと「目で見える時間差ドミノ連鎖」で次々滑る！
+    const neighbors = [];
+    towerList.forEach(tk => {
+      if (tk.id === seedKaraage.id) return;
+      const dx = tk.baseX - seedKaraage.baseX;
+      const dy = tk.baseY - seedKaraage.baseY;
+      const dist = Math.hypot(dx, dy);
+
+      // 隣り合う下〜中段の唐揚げ、およびその上に乗っている唐揚げ
+      const isNeighbor = Math.abs(dy) < 72 && Math.abs(dx) < (tk.rx + seedKaraage.rx) * 1.65;
+      const isSupportedAbove = dy < 20 && Math.abs(dx) < 135 + Math.abs(dy) * 0.65;
+
+      if (isNeighbor || isSupportedAbove) {
+        neighbors.push({ tk, dist, dx });
+      }
+    });
+
+    // 近い順にソートして、0.09秒刻みのリズムで「ツルッ！→ツルッ！→ドサーッ！」と目で見える連鎖にする
+    neighbors.sort((a, b) => a.dist - b.dist);
+    neighbors.forEach((item, idx) => {
+      const tk = item.tk;
+      tk.oiliness = 1.0;
+      tk.slipWarningGlow = 1.0; // 滑り出す直前に黄金の油オーラでピカッと光る！
+      const delaySec = Math.min(0.62, 0.08 + idx * 0.075);
+
+      // 起点や隣の唐揚げから油が伝播する「連鎖リング＆ライン」を描画！
+      const prevK = idx === 0 ? seedKaraage : neighbors[idx - 1].tk;
+      spawnSlipLink(prevK.renderX, prevK.renderY, tk.renderX, tk.renderY);
+
+      if (tk.slipTimer < 0 || delaySec < tk.slipTimer) {
+        tk.slipTimer = delaySec;
+        tk.pendingSlipDir = slipDir + (item.dx >= 0 ? 0.22 : -0.22);
+      }
+    });
+
+    chainActiveCooldown = 1.35;
+  }
+
+  function makeKaraageSlide(k, dirSign, power = 1.0) {
+    k.state = 'sliding';
+    k.x = k.renderX;
+    k.y = k.renderY;
+    k.slipTimer = -1;
+    k.slipWarningGlow = 0;
+    const d = dirSign >= 0 ? 1 : -1;
+    k.vx = d * (155 + Math.random() * 165) * power;
+    k.vy = -(55 + Math.random() * 80);
+    k.va = d * (3.0 + Math.random() * 4.0);
+    k.oiliness = 1.0;
+    k.bounceScale = 1.22;
+
+    sfxSlip(0);
+    // 滑った場所にツヤツヤの油痕跡と油滴を残す
+    spawnOilPuddle(k.x, Math.min(PLATE_BASE_Y + 45, k.y + k.ry * 0.5), 28, 10);
+    spawnOilDrop(k.x, k.y, k.vx * 0.35, true);
+  }
+
+  // 崩れた唐揚げがテーブルに転がって「別の山（左右のからあげマウンテン）」としてどんどん高く溜まる！
+  function settleInTablePile(k, indexHint = 0) {
+    k.state = 'tablePile';
+    k.vx = 0;
+    k.vy = 0;
+    k.va = 0;
+    k.renderX = k.x;
+    k.renderY = k.y;
+    k.bounceScale = 1.2;
+    fallenPileCount++;
+
+    // 崩れること自体がご褒美！（楽しい木琴ホップ音＋キラキラ＋ザルの唐揚げサイズアップ！）
+    sfxPileHop(fallenPileCount + indexHint);
+    spawnSparkles(k.x, k.y, 5, 'gold');
+    spawnOilPuddle(k.x, k.y + k.ry * 0.58, k.rx * 0.92, 9);
+
+    // ザルの中の待機中唐揚げも蓄積パワーでぷっくり成長アニメ！
+    const nextScale = getNextKaraageScale();
+    karaages.forEach(bk => {
+      if (bk.state === 'basket' && bk.sizeScale < nextScale) {
+        const ratio = Math.min(1.06, nextScale / bk.sizeScale);
+        bk.sizeScale *= ratio;
+        bk.rx *= ratio;
+        bk.ry *= ratio;
+        bk.r = (bk.rx + bk.ry) * 0.5;
+        bk.bounceScale = 1.14;
+      }
+    });
+
+    // 4個崩れるごとに崩れ山にも可愛い旗やレモンがポンと飾られて賑やかな別盛り山になる！
+    if (fallenPileCount % 4 === 0) {
+      const bonusTypes = [5, 6, 1, 0, 3, 4, 13, 14];
+      const gt = bonusTypes[Math.floor(Math.random() * bonusTypes.length)];
+      garnishes.push(createGarnish(gt, k.x + (Math.random() - 0.5) * 18, k.y - k.ry * 0.65, 'tableDecor'));
+    }
+
+    const pileList = karaages.filter(item => item.state === 'tablePile');
+    if (pileList.length > 55) {
+      const oldest = pileList[0];
+      drawSingleKaraage(bakedPileCtx, oldest, false);
+      const idx = karaages.indexOf(oldest);
+      if (idx !== -1) karaages.splice(idx, 1);
+      bakedPileCount++;
+    }
+  }
+
+  // =========================================================
+  // タッチ＆マウス入力（5歳児が迷わない大きな当たり判定＆視覚ガイド連動）
+  // =========================================================
+  let activeDrag = null;
+
+  function toVirtualCoords(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function onPointerDown(e) {
+    if (e.cancelable) e.preventDefault();
+    ensureAudio();
+    lastInputTime = globalTime;
+
+    const pt = e.touches ? e.touches[0] : e;
+    const pos = toVirtualCoords(pt.clientX, pt.clientY);
+
+    // 1. 唐揚げのタッチ判定（半径+38pxの特大当たり判定！）
+    let picked = null;
+    let bestScore = Infinity;
+
+    for (let i = karaages.length - 1; i >= 0; i--) {
+      const k = karaages[i];
+      if (k.state === 'flying' || k.state === 'sliding') continue;
+      const kx = k.state === 'tower' ? k.renderX : k.x;
+      const ky = k.state === 'tower' ? k.renderY : k.y;
+      const dist = Math.hypot(pos.x - kx, pos.y - ky);
+      if (dist <= k.r + 38) {
+        const bias = k.state === 'basket' ? -35 : (k.state === 'tablePile' ? -15 : 16);
+        if (dist + bias < bestScore) {
+          bestScore = dist + bias;
+          picked = k;
+        }
+      }
+    }
+
+    // 特大ザルのどこを大雑把に触っても必ず唐揚げをつかめる
+    if (!picked && Math.hypot((pos.x - BASKET_CX) * 0.85, (pos.y - BASKET_CY) * 1.2) < 165) {
+      let basketList = karaages.filter(k => k.state === 'basket');
+      if (basketList.length === 0) {
+        replenishBasket(6);
+        basketList = karaages.filter(k => k.state === 'basket');
+      }
+      if (basketList.length > 0) picked = basketList[basketList.length - 1];
+    }
+
+    if (picked) {
+      const px = picked.state === 'tower' ? picked.renderX : picked.x;
+      const py = picked.state === 'tower' ? picked.renderY : picked.y;
+      picked.x = px;
+      picked.y = py;
+      const prevState = picked.state;
+      picked.state = 'dragged';
+      picked.vx = 0;
+      picked.vy = 0;
+      picked.slipTimer = -1;
+      picked.bounceScale = 1.18;
+      sfxGrab();
+
+      const idx = karaages.indexOf(picked);
+      if (idx !== -1) {
+        karaages.splice(idx, 1);
+        karaages.push(picked);
+      }
+
+      activeDrag = {
+        item: picked,
+        prevState,
+        startX: pos.x,
+        startY: pos.y,
+        startTime: globalTime,
+        moved: false,
+        offsetX: (px - pos.x) * 0.3,
+        offsetY: (py - pos.y) * 0.3 - 16
+      };
+      return;
+    }
+
+    // 2. お飾りバスケット＆飾りのタッチ判定
+    let pickedGarnish = null;
+    for (let i = garnishes.length - 1; i >= 0; i--) {
+      const g = garnishes[i];
+      if (g.state === 'flying') continue;
+      if (Math.hypot(pos.x - g.x, pos.y - g.y) <= g.r + 32) {
+        pickedGarnish = g;
+        break;
+      }
+    }
+    if (!pickedGarnish && Math.hypot(pos.x - GARNISH_TRAY_CX, pos.y - GARNISH_TRAY_CY) < 100) {
+      replenishGarnishTray();
+      const trayG = garnishes.filter(g => g.state === 'basket');
+      if (trayG.length > 0) pickedGarnish = trayG[trayG.length - 1];
+    }
+
+    if (pickedGarnish) {
+      pickedGarnish.state = 'dragged';
+      pickedGarnish.hostId = null;
+      sfxGrab();
+      activeDrag = {
+        item: pickedGarnish,
+        prevState: 'basket',
+        startX: pos.x,
+        startY: pos.y,
+        startTime: globalTime,
+        moved: false,
+        offsetX: 0,
+        offsetY: -12
+      };
+      replenishGarnishTray();
+      return;
+    }
+
+    // 3. テーブルの食べ物・飲み物10種のタップ遊び
+    for (let i = 0; i < tableFoods.length; i++) {
+      const tf = tableFoods[i];
+      if (Math.hypot(pos.x - tf.x, pos.y - tf.y) <= tf.r + 24) {
+        tf.bounce = 1.0;
+        if (tf.id === 'mayo') {
+          sfxSquirt();
+          fireMayoToTower(tf.x, tf.y);
+        } else if (tf.id === 'lemonDish') {
+          sfxRecordStamp();
+          spawnSparkles(tf.x, tf.y, 10, 'lemon');
+          spawnSparkles(PLATE_CX, PLATE_BASE_Y - 110, 18, 'lemon');
+          getTowerKaraages().forEach(tk => {
+            tk.oiliness = Math.min(1.0, tk.oiliness + 0.16);
+          });
+        } else {
+          sfxBoing();
+          spawnSparkles(tf.x, tf.y - 16, 6, 'gold');
+          if (tf.id === 'soup') {
+            for (let s = 0; s < 4; s++) spawnSteam(tf.x, tf.y - 18, 0.95);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (e.cancelable) e.preventDefault();
+    if (!activeDrag) return;
+    lastInputTime = globalTime;
+
+    const pt = e.touches ? e.touches[0] : e;
+    const pos = toVirtualCoords(pt.clientX, pt.clientY);
+    if (Math.hypot(pos.x - activeDrag.startX, pos.y - activeDrag.startY) > 16) {
+      activeDrag.moved = true;
+    }
+
+    const item = activeDrag.item;
+    item.x = Math.max(45, Math.min(VW - 45, pos.x + activeDrag.offsetX));
+    item.y = Math.max(45, Math.min(VH - 35, pos.y + activeDrag.offsetY));
+    item.renderX = item.x;
+    item.renderY = item.y;
+  }
+
+  function onPointerUp(e) {
+    if (e && e.cancelable) e.preventDefault();
+    if (!activeDrag) return;
+    lastInputTime = globalTime;
+
+    const item = activeDrag.item;
+    const tapQuick = !activeDrag.moved && (globalTime - activeDrag.startTime < 0.36);
+    activeDrag = null;
+
+    if (item.isGarnish) {
+      if (tapQuick) {
+        const spot = getRecommendedTargetSpot();
+        item.state = 'flying';
+        item.flyT = 0;
+        item.flyStartX = item.x;
+        item.flyStartY = item.y;
+        item.flyTargetX = spot.x + (Math.random() - 0.5) * 35;
+        item.flyTargetY = spot.y + 10;
+      } else {
+        attachGarnishAtPosition(item);
+      }
+      replenishGarnishTray();
+      return;
+    }
+
+    // ちょんとタップしただけなら光る輪のターゲットへ気持ちよく飛んで積まれる！
+    if (tapQuick && Math.abs(item.x - PLATE_CX) > 120) {
+      launchKaraageToTower(item);
+      replenishBasket(3);
+      return;
+    }
+
+    // 光る輪の近くで離した場合も吸い寄せアシストで気持ちよく積める！
+    const targetSpot = getRecommendedTargetSpot();
+    if (Math.hypot(item.x - targetSpot.x, item.y - targetSpot.y) < 95) {
+      item.x = item.x * 0.7 + targetSpot.x * 0.3;
+    }
+
+    const spot = findLandingSpot(item.x, item.y, item.ry);
+    if (spot.landed) {
+      item.state = 'tower';
+      item.baseX = spot.baseX;
+      item.baseY = spot.baseY;
+      item.tier = spot.tier;
+      item.renderX = item.baseX;
+      item.renderY = item.baseY;
+      registerKaraageStacked(item);
+    } else {
+      const dropProbeY = findHighestTowerYNear(item.x);
+      if (Math.abs(item.x - PLATE_CX) < (stage === 4 ? 395 : 245) && item.y < dropProbeY + 60) {
+        item.state = 'flying';
+        item.flyT = 0;
+        item.flyStartX = item.x;
+        item.flyStartY = item.y;
+        item.flyTargetX = item.x;
+        item.flyTargetY = dropProbeY;
+      } else {
+        item.state = 'sliding';
+        item.vx = (item.x < PLATE_CX ? -1 : 1) * (60 + Math.random() * 65);
+        item.vy = 25;
+        item.va = (Math.random() - 0.5) * 3.5;
+      }
+    }
+    replenishBasket(3);
+  }
+
+  function findHighestTowerYNear(x) {
+    const towerList = getTowerKaraages();
+    let topY = stage === 3 && Math.abs(x - PLATE_CX) < 150 ? PLATE_BASE_Y - 185 : PLATE_BASE_Y - 36;
+    for (let i = 0; i < towerList.length; i++) {
+      const tk = towerList[i];
+      if (Math.abs(tk.renderX - x) < tk.rx * 1.35) {
+        topY = Math.min(topY, tk.renderY - tk.ry * 1.18);
+      }
+    }
+    return Math.max(55, topY);
+  }
+
+  function attachGarnishAtPosition(g) {
+    const towerList = getTowerKaraages();
+    let nearest = null;
+    let bestD = 105;
+    for (let i = 0; i < towerList.length; i++) {
+      const tk = towerList[i];
+      const d = Math.hypot(g.x - tk.renderX, g.y - tk.renderY);
+      if (d < bestD) {
+        bestD = d;
+        nearest = tk;
+      }
+    }
+    if (nearest) {
+      g.state = 'attached';
+      g.hostId = nearest.id;
+      g.offsetX = g.x - nearest.renderX;
+      g.offsetY = g.y - nearest.renderY;
+      sfxStack(6);
+      spawnSparkles(g.x, g.y, 6, 'gold');
+    } else {
+      g.state = 'tableDecor';
+      g.y = Math.max(385, Math.min(790, g.y));
+      sfxBoing();
+    }
+  }
+
+  function fireMayoToTower(fromX, fromY) {
+    const towerList = getTowerKaraages();
+    const tx = PLATE_CX + (Math.random() - 0.5) * 110;
+    const ty = towerList.length > 0
+      ? towerList[Math.floor(Math.random() * towerList.length)].renderY
+      : PLATE_BASE_Y - 40;
+
+    mayoSquiggles.push({ x1: fromX - 25, y1: fromY - 20, tx, ty, anim: 0, life: 1.0 });
+    if (towerList.length > 0) {
+      for (let i = 0; i < Math.min(3, towerList.length); i++) {
+        towerList[Math.floor(Math.random() * towerList.length)].hasMayo = true;
+      }
+    }
+  }
+
+  canvas.addEventListener('touchstart', onPointerDown, { passive: false });
+  canvas.addEventListener('touchmove', onPointerMove, { passive: false });
+  canvas.addEventListener('touchend', onPointerUp, { passive: false });
+  canvas.addEventListener('touchcancel', onPointerUp, { passive: false });
+  canvas.addEventListener('mousedown', onPointerDown);
+  window.addEventListener('mousemove', onPointerMove);
+  window.addEventListener('mouseup', onPointerUp);
+
+  // =========================================================
+  // 毎フレーム更新（速く大きな成長と、油垂れ→連鎖崩れ→別山蓄積のダイナミズム）
+  // =========================================================
+  function update(dt) {
+    globalTime += dt;
+    if (stageAnimBounce > 0) stageAnimBounce = Math.max(0, stageAnimBounce - dt * 2.6);
+    if (chainActiveCooldown > 0) chainActiveCooldown -= dt;
+
+    for (let i = 0; i < tableFoods.length; i++) {
+      if (tableFoods[i].bounce > 0) {
+        tableFoods[i].bounce = Math.max(0, tableFoods[i].bounce - dt * 2.6);
+      }
+    }
+
+    // コーンスープと特大ザルから常時ほかほか湯気
+    if (Math.random() < dt * 2.4) spawnSteam(tableFoods[0].x, tableFoods[0].y - 18, 0.6);
+    if (Math.random() < dt * 4.5) {
+      spawnSteam(BASKET_CX + (Math.random() - 0.5) * 140, BASKET_CY - 22, 0.88);
+    }
+
+    // 店員さんの自律行動（30秒以上放置でも次々と盛り付け→傾き→油垂れ→連鎖崩れが進む！）
+    updateChef(dt);
+
+    const towerList = getTowerKaraages();
+    const towerCount = towerList.length;
+
+    // タワー内ソフト反発（重なりすぎを防ぎ、高く見栄えよく盛り上がる！）
+    for (let i = 0; i < towerCount; i++) {
+      const a = towerList[i];
+      for (let j = i + 1; j < towerCount; j++) {
+        const b = towerList[j];
+        const dx = b.baseX - a.baseX;
+        const dy = b.baseY - a.baseY;
+        const minDist = (a.r + b.r) * 0.72;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0.1 && dist < minDist) {
+          const push = (minDist - dist) * 0.3;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          if (b.baseY <= a.baseY) {
+            b.baseX += nx * push;
+            b.baseY += Math.min(-0.4, ny * push);
+          } else {
+            a.baseX -= nx * push;
+            a.baseY += Math.min(-0.4, -ny * push);
+          }
+        }
+      }
+    }
+
+    let topY = PLATE_BASE_Y - 14;
+    let momentSum = 0;
+    let massSum = 0;
+
+    for (let i = 0; i < towerCount; i++) {
+      const tk = towerList[i];
+      if (tk.baseY - tk.ry < topY) topY = tk.baseY - tk.ry;
+      const m = tk.sizeScale * tk.sizeScale;
+      const hFromPlate = Math.max(0, PLATE_BASE_Y - tk.baseY);
+      momentSum += (tk.baseX - PLATE_CX) * m * (1 + hFromPlate * 0.0055);
+      massSum += m;
+    }
+
+    currentTowerHeightPx = Math.max(0, (PLATE_BASE_Y - 14) - topY);
+    if (currentTowerHeightPx > maxTowerHeightPx) {
+      maxTowerHeightPx = currentTowerHeightPx;
+    }
+
+    // 修正3：左の高さ記録ゲージ（積んだ段階ごとにミニタワーの絵がポンポン溜まる！）
+    for (let r = 0; r < RECORD_LEVELS.length; r++) {
+      const rec = RECORD_LEVELS[r];
+      if (!rec.unlocked && maxTowerHeightPx >= rec.h) {
+        rec.unlocked = true;
+        rec.popAnim = 1.0;
+        sfxRecordStamp();
+        spawnSparkles(64, 735 - r * 82, 14, 'gold');
+      }
+      if (rec.popAnim > 0) {
+        rec.popAnim = Math.max(0, rec.popAnim - dt * 2.3);
+      }
+    }
+
+    // 修正2：短い遊びでもグッと傾いて油が垂れ、連鎖崩れがしっかり起きるダイナミック傾き設計！
+    towerSwayPhase += dt * (2.1 + Math.min(2.6, currentTowerHeightPx * 0.007));
+    const stabilityWidth = stage === 1 ? 88 : (stage === 2 ? 155 : (stage === 3 ? 195 : 340));
+    const rawOffset = massSum > 0 ? (momentSum / massSum) : 0;
+    const heightFactor = Math.max(0, (currentTowerHeightPx - 55) / 160);
+    const naturalSway = Math.sin(towerSwayPhase) * (0.02 + heightFactor * 0.068);
+
+    // 4〜5個以上積むと少しずつグラグラ傾きが育ち、油がポタポタ垂れ始める！
+    const leanSign = Math.abs(rawOffset) > 4 ? Math.sign(rawOffset) : (Math.sin(globalTime * 0.7) >= 0 ? 1 : -1);
+    const tallBias = towerCount >= 4
+      ? leanSign * Math.min(0.24, (towerCount - 3) * 0.024 + Math.max(0, currentTowerHeightPx - 135) * 0.00085)
+      : 0;
+
+    targetTowerTilt = Math.max(-0.38, Math.min(0.38,
+      (rawOffset / stabilityWidth) * (0.18 + heightFactor * 0.2) + naturalSway + tallBias
+    ));
+    towerTilt += (targetTowerTilt - towerTilt) * Math.min(1, dt * 4.2);
+
+    // 積むほど湯気がモクモク増える！
+    const steamRate = (1.1 + towerCount * 0.6) * dt;
+    if (towerCount > 0 && Math.random() < steamRate) {
+      const pick = towerList[Math.floor(Math.random() * towerList.length)];
+      spawnSteam(pick.renderX, pick.renderY - pick.ry * 0.4, 0.9 + Math.min(1.2, towerCount * 0.05));
+    }
+
+    for (let i = 0; i < towerCount; i++) {
+      const tk = towerList[i];
+      const hAbove = Math.max(0, (PLATE_BASE_Y - 14) - tk.baseY);
+      tk.renderX = tk.baseX + Math.sin(towerTilt) * hAbove * 0.98;
+      tk.renderY = tk.baseY + (1 - Math.cos(towerTilt)) * hAbove * 0.36;
+
+      // 積むほど油のツヤが増す
+      const targetMinGloss = Math.min(0.85, 0.24 + towerCount * 0.032);
+      if (tk.oiliness < targetMinGloss) tk.oiliness += dt * 0.14;
+
+      // 時間差の連鎖崩れカウントダウン（ピカッと光ってから隣もツルッと滑る！）
+      if (tk.slipTimer >= 0) {
+        tk.slipTimer -= dt;
+        tk.bounceScale = 1.0 + Math.sin(globalTime * 45) * 0.08;
+        if (tk.slipTimer <= 0) {
+          makeKaraageSlide(tk, tk.pendingSlipDir || (towerTilt >= 0 ? 1 : -1), 1.0);
+        }
+      }
+    }
+
+    // タワーが少しでも傾くと大粒の黄金油がポタポタ垂れて下の唐揚げを濡らす！（3個以上ですぐ発生！）
+    const absTilt = Math.abs(towerTilt);
+    const dripInterval = absTilt > 0.045
+      ? Math.max(0.11, 0.48 - absTilt * 1.35)
+      : Math.max(0.38, 1.2 - towerCount * 0.07);
+
+    dripTimer += dt;
+    if (towerCount >= 3 && dripTimer >= dripInterval) {
+      dripTimer = 0;
+      const tiltDir = towerTilt >= 0 ? 1 : -1;
+      // 上〜中段の唐揚げから下の唐揚げへ向けて油が垂れる
+      const upperCandidates = towerList.filter(tk => tk.renderY < PLATE_BASE_Y - 52);
+      const src = upperCandidates.length > 0
+        ? upperCandidates[Math.floor(Math.random() * upperCandidates.length)]
+        : towerList[Math.floor(Math.random() * towerList.length)];
+      spawnOilDrop(src.renderX + tiltDir * src.rx * 0.32, src.renderY + src.ry * 0.68, tiltDir * 14, true);
+      if (absTilt > 0.055) sfxDrip();
+    }
+
+    // 大きく傾いたときは油が限界になった下の唐揚げから豪快に連鎖滑り発動！
+    if (absTilt > 0.155 && towerCount >= 4 && chainActiveCooldown <= 0) {
+      const tiltDir = towerTilt >= 0 ? 1 : -1;
+      let bottomSlipCandidate = null;
+      let bestScore = -Infinity;
+      for (let i = 0; i < towerCount; i++) {
+        const tk = towerList[i];
+        const score = (tk.renderX - PLATE_CX) * tiltDir * 0.6 + (tk.baseY - (PLATE_BASE_Y - 170)) + tk.oiliness * 95;
+        if (score > bestScore) {
+          bestScore = score;
+          bottomSlipCandidate = tk;
+        }
+      }
+      if (bottomSlipCandidate) {
+        bottomSlipCandidate.oiliness = 1.0;
+        triggerSlip(bottomSlipCandidate, tiltDir);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 油滴の落下 ＆ 下の唐揚げへの着弾→連鎖滑りトリガー！
+    // ---------------------------------------------------------
+    for (let i = oilDrops.length - 1; i >= 0; i--) {
+      const d = oilDrops[i];
+      d.vy += 600 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.life -= dt;
+
+      let hit = false;
+      for (let j = 0; j < towerList.length; j++) {
+        const tk = towerList[j];
+        if (d.vy > 65 && Math.abs(d.x - tk.renderX) < tk.rx * 0.92 && Math.abs(d.y - tk.renderY) < tk.ry * 0.85) {
+          // 下の唐揚げが油を浴びてツヤツヤに濡れる！
+          tk.oiliness = Math.min(1.2, tk.oiliness + (absTilt > 0.05 ? 0.42 : 0.22));
+          tk.bounceScale = 1.1;
+          hit = true;
+
+          // 油でテカテカになった下の唐揚げがツルッと滑り、隣へ連鎖！
+          if (tk.oiliness >= 0.98 && absTilt > 0.05 && towerCount >= 4 && chainActiveCooldown <= 0) {
+            triggerSlip(tk, towerTilt >= 0 ? 1 : -1);
+          }
+          break;
+        }
+      }
+
+      if (!hit && d.y >= PLATE_BASE_Y + 6 + Math.random() * 24) {
+        spawnOilPuddle(d.x, d.y, 20 + Math.random() * 11, 7 + Math.random() * 4);
+        hit = true;
+      }
+
+      if (hit || d.life <= 0 || d.y > VH) {
+        oilDrops.splice(i, 1);
+      }
+    }
+
+    for (let i = 0; i < oilPuddles.length; i++) {
+      const p = oilPuddles[i];
+      p.rx += (p.targetRx - p.rx) * Math.min(1, dt * 2.4);
+      p.ry += (p.targetRy - p.ry) * Math.min(1, dt * 2.4);
+    }
+
+    for (let i = slipLinks.length - 1; i >= 0; i--) {
+      slipLinks[i].life -= dt * 2.2;
+      if (slipLinks[i].life <= 0) slipLinks.splice(i, 1);
+    }
+
+    // ---------------------------------------------------------
+    // 唐揚げの飛行・滑り転がり・別山蓄積の物理更新
+    // ---------------------------------------------------------
+    for (let i = 0; i < karaages.length; i++) {
+      const k = karaages[i];
+
+      if (Math.abs(k.bounceScale - 1) > 0.002 || Math.abs(k.bounceVel) > 0.01) {
+        const force = (1 - k.bounceScale) * 145;
+        k.bounceVel = (k.bounceVel + force * dt) * Math.pow(0.08, dt);
+        k.bounceScale += k.bounceVel * dt;
+      } else {
+        k.bounceScale = 1;
+      }
+      k.sizzlePhase += dt * 5.8;
+
+      if (k.state === 'basket') {
+        k.renderX = k.x;
+        k.renderY = k.y;
+      } else if (k.state === 'flying') {
+        k.flyT = Math.min(1, k.flyT + dt * 3.1);
+        const t = k.flyT;
+        k.x = k.flyStartX + (k.flyTargetX - k.flyStartX) * t;
+        k.y = k.flyStartY + (k.flyTargetY - k.flyStartY) * t - Math.sin(t * Math.PI) * 130;
+        k.angle += dt * 3.2;
+        k.renderX = k.x;
+        k.renderY = k.y;
+
+        if (k.flyT >= 1) {
+          const spot = findLandingSpot(k.x, k.y + 20, k.ry);
+          if (spot.landed) {
+            k.state = 'tower';
+            k.baseX = spot.baseX;
+            k.baseY = spot.baseY;
+            k.tier = spot.tier;
+            k.renderX = k.baseX;
+            k.renderY = k.baseY;
+            registerKaraageStacked(k);
+          } else {
+            k.state = 'sliding';
+            k.vx = (k.x >= PLATE_CX ? 1 : -1) * 95;
+            k.vy = 40;
+          }
+        }
+      } else if (k.state === 'sliding') {
+        k.vy += 860 * dt;
+        k.x += k.vx * dt;
+        k.y += k.vy * dt;
+        k.angle += k.va * dt;
+
+        // テーブル面への着地と「左右の見やすい崩れ山スポット」へのコロコロ集積！
+        const sideDir = k.x >= PLATE_CX ? 1 : -1;
+        const targetPileCenter = sideDir < 0 ? PILE_LEFT_CX : PILE_RIGHT_CX;
+        const pileFloorY = calcTablePileSurfaceY(k.x, k.id);
+
+        if (k.y >= pileFloorY) {
+          k.y = pileFloorY;
+          if (Math.abs(k.vy) > 120) {
+            k.vy = -k.vy * 0.36;
+            k.vx *= 0.8;
+            // 崩れ山スポットへ向かってコロコロ転がり集まるので綺麗な「別の山」が育つ！
+            k.vx += Math.sign(targetPileCenter - k.x) * 70;
+            spawnOilPuddle(k.x, Math.min(765, k.y + k.ry * 0.62), 18, 7);
+          } else {
+            // メイン皿の真ん中や特大ザルの上にかぶりすぎないよう崩れ山エリアへ誘導
+            if (stage < 4 && Math.abs(k.x - PLATE_CX) < 150) {
+              k.vx += sideDir * 250 * dt;
+              k.va = sideDir * 4;
+            } else if (k.x > 790) {
+              // 右の特大ザルと重ならないよう皿とザルの間の山スポット(720付近)に集める！
+              k.vx -= 220 * dt;
+            } else {
+              k.vx *= Math.pow(0.03, dt);
+              k.va *= Math.pow(0.03, dt);
+              if (Math.abs(k.vx) < 24) {
+                settleInTablePile(k, i);
+              }
+            }
+          }
+        }
+
+        if (k.x < 155) {
+          k.x = 155;
+          k.vx = Math.abs(k.vx) * 0.55;
+        } else if (k.x > 805) {
+          k.x = 805;
+          k.vx = -Math.abs(k.vx) * 0.55;
+        }
+
+        k.renderX = k.x;
+        k.renderY = k.y;
+      }
+    }
+
+    // 飾りの追従更新
+    for (let i = 0; i < garnishes.length; i++) {
+      const g = garnishes[i];
+      if (g.state === 'flying') {
+        g.flyT = Math.min(1, g.flyT + dt * 2.6);
+        const t = g.flyT;
+        g.x = g.flyStartX + (g.flyTargetX - g.flyStartX) * t;
+        g.y = g.flyStartY + (g.flyTargetY - g.flyStartY) * t - Math.sin(t * Math.PI) * 110;
+        if (g.flyT >= 1) attachGarnishAtPosition(g);
+      } else if (g.state === 'attached') {
+        const host = karaages.find(k => k.id === g.hostId);
+        if (host && (host.state === 'tower' || host.state === 'sliding' || host.state === 'tablePile')) {
+          g.x = host.renderX + g.offsetX;
+          g.y = host.renderY + g.offsetY;
+        } else {
+          g.state = 'tableDecor';
+          g.y = Math.min(760, Math.max(540, g.y));
+        }
+      }
+    }
+
+    // 湯気・キラキラ・マヨ線
+    for (let i = steams.length - 1; i >= 0; i--) {
+      const s = steams[i];
+      s.phase += dt * 3.2;
+      s.x += (s.vx + Math.sin(s.phase) * 18) * dt;
+      s.y += s.vy * dt;
+      s.r += dt * 12;
+      s.life -= s.decay * dt;
+      if (s.life <= 0) steams.splice(i, 1);
+    }
+
+    for (let i = sparkles.length - 1; i >= 0; i--) {
+      const sp = sparkles[i];
+      sp.vy += 320 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.rot += sp.vrot * dt;
+      sp.life -= dt * 1.35;
+      if (sp.life <= 0) sparkles.splice(i, 1);
+    }
+
+    for (let i = mayoSquiggles.length - 1; i >= 0; i--) {
+      const m = mayoSquiggles[i];
+      m.anim = Math.min(1, m.anim + dt * 5.0);
+      m.life -= dt * 0.45;
+      if (m.life <= 0) mayoSquiggles.splice(i, 1);
+    }
+  }
+
+  // テーブルの崩れ山の表面高さを計算（崩れた唐揚げの上にどんどん積み重なって大きな山になる！）
+  function calcTablePileSurfaceY(x, selfId) {
+    const baseTableY = 676 + Math.sin(x * 0.02) * 16;
+    let topPileY = baseTableY;
+
+    const sideDist = Math.min(Math.abs(x - PILE_LEFT_CX), Math.abs(x - PILE_RIGHT_CX));
+    if (bakedPileCount > 0 && sideDist < 150) {
+      topPileY -= Math.min(95, bakedPileCount * 0.9) * (1 - sideDist / 150);
+    }
+
+    for (let i = 0; i < karaages.length; i++) {
+      const pk = karaages[i];
+      if (pk.id === selfId || pk.state !== 'tablePile') continue;
+      const dx = Math.abs(x - pk.x);
+      const span = pk.rx * 1.12;
+      if (dx < span) {
+        const lift = pk.ry * 1.16 * Math.sqrt(1 - (dx / span) * (dx / span) * 0.65);
+        const cand = pk.y - lift;
+        if (cand < topPileY) topPileY = cand;
+      }
+    }
+    return Math.max(240, topPileY);
+  }
+
+  // 店員さん（コックさん）の自律更新
+  function updateChef(dt) {
+    chef.bobPhase += dt * (chef.state === 'frying' ? 3.8 : 8.8);
+    if (chef.waveTimer > 0) chef.waveTimer -= dt;
+
+    if (chef.state === 'frying') {
+      chef.timer -= dt;
+      if (Math.random() < dt * 3.2) spawnSteam(chef.x + 56, chef.baseY - 5, 0.75);
+      if (chef.timer <= 0) {
+        const basketCount = karaages.filter(k => k.state === 'basket').length;
+        const idleSec = globalTime - lastInputTime;
+        chef.carryScale = getNextKaraageScale();
+
+        if (basketCount < 8) {
+          chef.state = 'toBasket';
+          chef.targetX = BASKET_CX + 10;
+          chef.carryingCount = 3;
+        } else if (idleSec > 2.8 && !activeDrag) {
+          // 放置中はテンポよく皿に新しい唐揚げを運んで盛り付け続けてくれる！
+          chef.state = 'toPlate';
+          chef.targetX = PLATE_CX + 35;
+          chef.carryingCount = 1;
+        } else {
+          chef.state = 'toBasket';
+          chef.targetX = BASKET_CX + 10;
+          chef.carryingCount = 2;
+        }
+      }
+    } else if (chef.state === 'toBasket') {
+      const dx = chef.targetX - chef.x;
+      if (Math.abs(dx) > 6) {
+        chef.x += Math.sign(dx) * 215 * dt;
+      } else {
+        replenishBasket(5);
+        spawnSparkles(BASKET_CX, BASKET_CY - 45, 7, 'gold');
+        chef.carryingCount = 0;
+        chef.waveTimer = 0.65;
+        chef.state = 'returning';
+        chef.targetX = 880;
+      }
+    } else if (chef.state === 'toPlate') {
+      const dx = chef.targetX - chef.x;
+      if (Math.abs(dx) > 6) {
+        chef.x += Math.sign(dx) * 210 * dt;
+      } else {
+        const newK = createKaraage(chef.x - 20, chef.baseY + 25, 'basket', chef.carryScale);
+        karaages.push(newK);
+        launchKaraageToTower(newK);
+
+        if (Math.random() < 0.35) {
+          const g = createGarnish(Math.floor(Math.random() * 16), chef.x - 18, chef.baseY + 15, 'flying');
+          const spot = getRecommendedTargetSpot();
+          g.flyStartX = g.x;
+          g.flyStartY = g.y;
+          g.flyTargetX = spot.x + (Math.random() - 0.5) * 45;
+          g.flyTargetY = spot.y;
+          garnishes.push(g);
+        }
+
+        chef.carryingCount = 0;
+        chef.waveTimer = 0.8;
+        chef.state = 'returning';
+        chef.targetX = 880;
+      }
+    } else if (chef.state === 'returning') {
+      const dx = chef.targetX - chef.x;
+      if (Math.abs(dx) > 6) {
+        chef.x += Math.sign(dx) * 195 * dt;
+      } else {
+        chef.x = chef.targetX;
+        chef.state = 'frying';
+        chef.timer = (globalTime - lastInputTime > 3) ? 2.1 : 4.2;
+      }
+    }
+  }
+
+  // =========================================================
+  // 描画システム（文字完全ゼロ・視覚ガイド付き・中央ぎっしりレイアウト）
+  // =========================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    ctx.fillStyle = '#fce6bd';
+    ctx.fillRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. キッチン背景＆コックさん
+    drawKitchenBackground();
+    drawChef();
+
+    // 2. テーブル面＆チェッククロス＆段階4の全体盛り場ボード
+    drawTableSurface();
+
+    // 3. 油だまり痕跡レイヤー
+    ctx.drawImage(bakedOilCanvas, 0, 0);
+    for (let i = 0; i < oilPuddles.length; i++) {
+      drawSingleOilPuddle(ctx, oilPuddles[i], globalTime);
+    }
+
+    // 4. テーブル上の食べ物・飲み物（奥7種）
+    for (let i = 0; i < 7; i++) {
+      drawTableFood(tableFoods[i]);
+    }
+
+    // 5. 積むメイン皿（段階1〜4）
+    drawMainPlateBack();
+
+    // 6. テーブル上の食べ物（中・手前3種）
+    for (let i = 7; i < tableFoods.length; i++) {
+      drawTableFood(tableFoods[i]);
+    }
+
+    // 7. 崩れた唐揚げの別山（焼き付け層 ＋ テーブル飾り ＋ アクティブ山）
+    drawFallenPileMat();
+    ctx.drawImage(bakedPileCanvas, 0, 0);
+
+    for (let i = 0; i < garnishes.length; i++) {
+      if (garnishes[i].state === 'tableDecor') {
+        drawSingleGarnish(ctx, garnishes[i]);
+      }
+    }
+
+    for (let i = 0; i < karaages.length; i++) {
+      if (karaages[i].state === 'tablePile') {
+        drawSingleKaraage(ctx, karaages[i], true);
+      }
+    }
+
+    // 8. 段階3・4の上段皿
+    if (stage >= 3) {
+      drawUpperTierPlate();
+    }
+
+    // 9. タワーの唐揚げ描画
+    const towerSorted = karaages
+      .filter(k => k.state === 'tower')
+      .sort((a, b) => a.renderY - b.renderY);
+
+    for (let i = towerSorted.length - 1; i >= 0; i--) {
+      if (towerSorted[i].tier === 0) drawSingleKaraage(ctx, towerSorted[i], true);
+    }
+    if (stage >= 3) drawUpperTierRim();
+    for (let i = towerSorted.length - 1; i >= 0; i--) {
+      if (towerSorted[i].tier > 0) drawSingleKaraage(ctx, towerSorted[i], true);
+    }
+
+    // 10. 連鎖崩れの視覚リンク（1つ滑ると隣へ油ウェーブが伝わる表現！）
+    drawSlipLinks();
+
+    // 11. 滑り崩れ中・飛行中の唐揚げ
+    for (let i = 0; i < karaages.length; i++) {
+      const k = karaages[i];
+      if (k.state === 'sliding' || k.state === 'flying') {
+        drawSingleKaraage(ctx, k, true);
+      }
+    }
+
+    // 12. タワー上の飾り
+    for (let i = 0; i < garnishes.length; i++) {
+      const g = garnishes[i];
+      if (g.state === 'attached' || g.state === 'flying') {
+        drawSingleGarnish(ctx, g);
+      }
+    }
+
+    // 13. 垂れる大粒の油の雫 ＆ マヨネーズ軌跡
+    drawOilDrops();
+    drawMayoSquiggles();
+
+    // 14. お飾りバスケット ＆ 中央右の特大揚げたて唐揚げザル
+    drawGarnishBasket();
+    drawKaraageBasket();
+
+    // 15. 修正1：唐揚げザルから積む皿の頂上までの「光る輪＆流れる点線アーチガイド」（文字なしで一目で分かる！）
+    drawVisualDragGuide();
+
+    // 16. 揚げたての湯気 ＆ キラキラ
+    drawSteams();
+    drawSparkles();
+
+    // 17. ドラッグ中のアイテム（最前面）
+    if (activeDrag) {
+      if (activeDrag.item.isGarnish) {
+        drawSingleGarnish(ctx, activeDrag.item);
+      } else {
+        drawSingleKaraage(ctx, activeDrag.item, true);
+      }
+    }
+
+    // 18. 修正3：左端の高さ記録ゲージ（段階ごとに小さなタワー絵がどんどん溜まる！）
+    drawHeightRecordBoard();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 修正1の核心描画：ドラッグの行き先が絵で分かる「光る輪 ＆ 流れる虹色ゴールド点線ガイド」
+  // =========================================================
+  function drawVisualDragGuide() {
+    if (activeDrag && activeDrag.item.isGarnish) return;
+
+    const target = getRecommendedTargetSpot();
+    const isDraggingKaraage = Boolean(activeDrag && !activeDrag.item.isGarnish);
+
+    // ドラッグ中はつかんでいる唐揚げから光る輪へ、通常時は特大ザルから光る輪へアーチ点線を描く！
+    const startX = isDraggingKaraage ? activeDrag.item.x : (BASKET_CX - 35);
+    const startY = isDraggingKaraage ? activeDrag.item.y : (BASKET_CY - 40);
+
+    const distToTarget = Math.hypot(startX - target.x, startY - target.y);
+
+    ctx.save();
+
+    // 1. 行き先でキラキラ脈動する「光る二重の輪（ターゲットリング）」
+    const pulse = 1 + Math.sin(globalTime * 5.2) * 0.13;
+    const nearBoost = (isDraggingKaraage && distToTarget < 110) ? 1.25 : 1.0;
+    const ringRx = 56 * pulse * nearBoost;
+    const ringRy = 26 * pulse * nearBoost;
+
+    // 外側のふんわり黄金グロー輪
+    const glowGrad = ctx.createRadialGradient(target.x, target.y, ringRy * 0.3, target.x, target.y, ringRx * 1.35);
+    glowGrad.addColorStop(0, isDraggingKaraage ? 'rgba(255, 245, 140, 0.52)' : 'rgba(255, 235, 120, 0.32)');
+    glowGrad.addColorStop(1, 'rgba(255, 180, 30, 0)');
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.ellipse(target.x, target.y, ringRx * 1.35, ringRy * 1.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // くっきり明るい光る輪（回転破線＋実線リング）
+    ctx.strokeStyle = isDraggingKaraage ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 250, 210, 0.82)';
+    ctx.lineWidth = isDraggingKaraage ? 5.5 : 4;
+    ctx.beginPath();
+    ctx.ellipse(target.x, target.y, ringRx, ringRy, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ff9f1c';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([12, 10]);
+    ctx.lineDashOffset = -globalTime * 42;
+    ctx.beginPath();
+    ctx.ellipse(target.x, target.y, ringRx * 0.78, ringRy * 0.78, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2. ザル（またはドラッグ中の指）から光る輪へ流れる「動く点線アーチ＆矢印ドット」
+    if (distToTarget > 55) {
+      const ctrlX = (startX + target.x) * 0.5;
+      const ctrlY = Math.min(startY, target.y) - (isDraggingKaraage ? 85 : 135);
+
+      // 白縁つきの見やすい点線アーチ
+      ctx.lineCap = 'round';
+      ctx.setLineDash([14, 16]);
+      ctx.lineDashOffset = -globalTime * 78;
+
+      ctx.strokeStyle = isDraggingKaraage ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.68)';
+      ctx.lineWidth = isDraggingKaraage ? 9 : 7;
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, target.x, target.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = isDraggingKaraage ? '#ff7b00' : 'rgba(255, 145, 0, 0.82)';
+      ctx.lineWidth = isDraggingKaraage ? 5 : 4;
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, target.x, target.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // アーチの上をスーッと流れて行き先を示す光る唐揚げシルエット玉（5歳児が直感で真似できる！）
+      if (!isDraggingKaraage) {
+        const flowT = (globalTime * 0.68) % 1;
+        const inv = 1 - flowT;
+        const gx = inv * inv * startX + 2 * inv * flowT * ctrlX + flowT * flowT * target.x;
+        const gy = inv * inv * startY + 2 * inv * flowT * ctrlY + flowT * flowT * target.y;
+        const gAlpha = Math.sin(flowT * Math.PI) * 0.85;
+
+        ctx.fillStyle = `rgba(255, 215, 70, ${gAlpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(gx, gy, 22, 17, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 255, 255, ${gAlpha.toFixed(2)})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // 崩れた唐揚げが溜まる左右の別山スポットの可愛い敷き紙（山が溜まる場所も絵で分かる！）
+  function drawFallenPileMat() {
+    const spots = [PILE_LEFT_CX, PILE_RIGHT_CX];
+    spots.forEach(sx => {
+      ctx.save();
+      ctx.translate(sx, 690);
+      ctx.fillStyle = 'rgba(255, 248, 225, 0.72)';
+      ctx.strokeStyle = 'rgba(235, 170, 85, 0.55)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 96, 26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  // 1つ滑ると隣も滑る「連鎖の油ウェーブ＆リング」描画
+  function drawSlipLinks() {
+    for (let i = 0; i < slipLinks.length; i++) {
+      const sl = slipLinks[i];
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, sl.life);
+
+      // 隣へ伝わる黄金の油ライン
+      ctx.strokeStyle = '#ffd60a';
+      ctx.lineWidth = 7 * sl.life;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sl.x1, sl.y1);
+      ctx.lineTo(sl.x2, sl.y2);
+      ctx.stroke();
+
+      // 伝播先に広がる波紋リング
+      const r = (1.1 - sl.life) * 58 + 14;
+      ctx.strokeStyle = '#fff3b0';
+      ctx.lineWidth = 4 * sl.life;
+      ctx.beginPath();
+      ctx.arc(sl.x2, sl.y2, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // 背景・コックさん・テーブル・皿・唐揚げ描画
+  // =========================================================
+  function drawKitchenBackground() {
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 300);
+    wallGrad.addColorStop(0, '#fff7e2');
+    wallGrad.addColorStop(1, '#f7dfb5');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, VW, 300);
+
+    ctx.fillStyle = 'rgba(255, 205, 135, 0.22)';
+    for (let x = 30; x < VW; x += 84) {
+      ctx.fillRect(x, 0, 36, 300);
+    }
+
+    // 窓と青空
+    ctx.save();
+    ctx.fillStyle = '#bfe9ff';
+    roundRectPath(ctx, 195, 34, 255, 145, 16);
+    ctx.fill();
+    const cloudX = 260 + Math.sin(globalTime * 0.38) * 24;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cloudX, 94, 22, 0, Math.PI * 2);
+    ctx.arc(cloudX + 22, 88, 26, 0, Math.PI * 2);
+    ctx.arc(cloudX + 46, 95, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d99b52';
+    ctx.lineWidth = 8;
+    roundRectPath(ctx, 195, 34, 255, 145, 16);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(322, 34);
+    ctx.lineTo(322, 179);
+    ctx.moveTo(195, 106);
+    ctx.lineTo(450, 106);
+    ctx.stroke();
+    ctx.restore();
+
+    // カラフルな三角ガーランド
+    const flagColors = ['#ff6b6b', '#ffd166', '#06d6a0', '#4cc9f0', '#ff9f1c'];
+    ctx.strokeStyle = '#c98a4b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(120, 20);
+    ctx.quadraticCurveTo(660, 86 + Math.sin(globalTime * 1.8) * 6, 1260, 18);
+    ctx.stroke();
+
+    for (let i = 0; i < 13; i++) {
+      const t = (i + 0.5) / 13;
+      const fx = 120 + (1260 - 120) * t;
+      const sag = 4 * t * (1 - t) * (64 + Math.sin(globalTime * 1.8) * 6);
+      const fy = 18 + sag;
+      const swing = Math.sin(globalTime * 2.4 + i * 0.6) * 5;
+      ctx.fillStyle = flagColors[i % flagColors.length];
+      ctx.beginPath();
+      ctx.moveTo(fx - 22, fy);
+      ctx.lineTo(fx + 22, fy);
+      ctx.lineTo(fx + swing, fy + 40);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 奥のキッチンカウンター＆フライヤー
+    ctx.fillStyle = '#d98f4e';
+    ctx.fillRect(680, 228, 520, 72);
+    ctx.fillStyle = '#f2b872';
+    ctx.fillRect(675, 218, 530, 14);
+
+    ctx.fillStyle = '#5c677d';
+    ctx.beginPath();
+    ctx.ellipse(945, 218, 56, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffbe3b';
+    ctx.beginPath();
+    ctx.ellipse(945, 218, 46, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff3b0';
+    for (let b = 0; b < 5; b++) {
+      const bx = 920 + ((b * 13 + Math.floor(globalTime * 18)) % 50);
+      const by = 216 + Math.sin(globalTime * 9 + b) * 4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.5 + (b % 2), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawChef() {
+    const cx = chef.x;
+    const bob = Math.abs(Math.sin(chef.bobPhase)) * (chef.state === 'frying' ? 3 : 8);
+    const cy = chef.baseY - bob;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#e0cfb6';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 10, 35, 39, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff595e';
+    ctx.beginPath();
+    ctx.moveTo(-16, -12);
+    ctx.quadraticCurveTo(0, 4, 16, -12);
+    ctx.lineTo(6, 8);
+    ctx.lineTo(-6, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffd6b0';
+    ctx.beginPath();
+    ctx.arc(0, -34, 24, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ff9aa2';
+    ctx.beginPath();
+    ctx.arc(-13, -30, 5, 0, Math.PI * 2);
+    ctx.arc(13, -30, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#5c3a21';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(-8, -36, 4, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(8, -36, 4, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -28, 6, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#dfd3c3';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.rect(-19, -62, 38, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-12, -68, 12, 0, Math.PI * 2);
+    ctx.arc(0, -73, 15, 0, Math.PI * 2);
+    ctx.arc(12, -68, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (chef.carryingCount > 0) {
+      ctx.fillStyle = '#c98845';
+      ctx.beginPath();
+      ctx.ellipse(-22, 6, 28, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < chef.carryingCount; i++) {
+        ctx.fillStyle = '#e89528';
+        ctx.beginPath();
+        ctx.ellipse(-28 + i * 12, 0 - (i % 2) * 6, 13 * Math.min(1.35, chef.carryScale), 10 * Math.min(1.35, chef.carryScale), 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (chef.waveTimer > 0) {
+      const waveAng = Math.sin(globalTime * 18) * 0.4;
+      ctx.save();
+      ctx.translate(28, -8);
+      ctx.rotate(waveAng);
+      ctx.fillStyle = '#ffd6b0';
+      ctx.beginPath();
+      ctx.arc(0, -14, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawTableSurface() {
+    const tblGrad = ctx.createLinearGradient(0, 290, 0, VH);
+    tblGrad.addColorStop(0, '#f3c68f');
+    tblGrad.addColorStop(0.3, '#eab376');
+    tblGrad.addColorStop(1, '#d89855');
+    ctx.fillStyle = tblGrad;
+    ctx.fillRect(0, 290, VW, VH - 290);
+
+    ctx.fillStyle = '#c5803d';
+    ctx.fillRect(0, 288, VW, 8);
+
+    ctx.save();
+    const clothY = 380;
+    const clothH = 445;
+    ctx.fillStyle = '#fff9f2';
+    roundRectPath(ctx, 132, clothY, 1110, clothH, 28);
+    ctx.fill();
+
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 107, 107, 0.18)';
+    for (let x = 132; x < 1245; x += 56) {
+      ctx.fillRect(x, clothY, 28, clothH);
+    }
+    for (let y = clothY; y < clothY + clothH; y += 56) {
+      ctx.fillRect(132, y, 1110, 28);
+    }
+    ctx.restore();
+
+    // 段階4：テーブル全体がキラキラ黄金の特大盛り場に変化！
+    if (stage === 4) {
+      const pop = 1 + Math.sin(stageAnimBounce * Math.PI) * 0.05;
+      ctx.save();
+      ctx.translate(PLATE_CX, PLATE_BASE_Y + 6);
+      ctx.scale(pop, pop);
+
+      ctx.fillStyle = 'rgba(130, 70, 20, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, 14, 385, 92, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const boardGrad = ctx.createLinearGradient(0, -85, 0, 85);
+      boardGrad.addColorStop(0, '#fff4d2');
+      boardGrad.addColorStop(0.6, '#ffe19c');
+      boardGrad.addColorStop(1, '#f3bd59');
+      ctx.fillStyle = boardGrad;
+      ctx.strokeStyle = '#ff9f1c';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 375, 84, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fff9e6';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.ellipse(0, -2, 345, 70, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  function drawMainPlateBack() {
+    const pop = 1 + Math.sin(stageAnimBounce * Math.PI) * 0.16;
+    ctx.save();
+    ctx.translate(PLATE_CX, PLATE_BASE_Y);
+    ctx.scale(pop, pop);
+
+    if (stage === 1) {
+      // (1) 小皿（すぐ唐揚げがはみ出す可愛い丸皿）
+      ctx.fillStyle = 'rgba(110, 65, 25, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(0, 12, 114, 32, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#d4e4f7';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 108, 30, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#5fa8d3';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, -1, 90, 23, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (stage === 2) {
+      // (2) 大きな青い花絵付け皿
+      ctx.fillStyle = 'rgba(110, 65, 25, 0.25)';
+      ctx.beginPath();
+      ctx.ellipse(0, 15, 192, 50, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fdfdff';
+      ctx.strokeStyle = '#3d7ea6';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 185, 48, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#5fa8d3';
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 162, Math.sin(a) * 39, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#90caf9';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(0, -2, 138, 33, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // (3) & (4) 豪華な金縁2段重ね皿の下段大皿
+      ctx.fillStyle = 'rgba(110, 65, 25, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(0, 16, 222, 56, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const pGrad = ctx.createRadialGradient(0, -6, 20, 0, 0, 215);
+      pGrad.addColorStop(0, '#ffffff');
+      pGrad.addColorStop(0.82, '#fff9eb');
+      pGrad.addColorStop(1, '#ffe08a');
+      ctx.fillStyle = pGrad;
+      ctx.strokeStyle = '#e6a100';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 215, 52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, -2, 170, 39, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawUpperTierPlate() {
+    const pop = 1 + Math.sin(stageAnimBounce * Math.PI) * 0.14;
+    ctx.save();
+    ctx.translate(PLATE_CX, PLATE_BASE_Y);
+    ctx.scale(pop, pop);
+
+    const pillarGrad = ctx.createLinearGradient(-13, 0, 13, 0);
+    pillarGrad.addColorStop(0, '#d49200');
+    pillarGrad.addColorStop(0.5, '#fff099');
+    pillarGrad.addColorStop(1, '#c48200');
+    ctx.fillStyle = pillarGrad;
+    ctx.fillRect(-11, -158, 22, 155);
+
+    ctx.beginPath();
+    ctx.ellipse(0, -80, 18, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0, -2, 30, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(120, 75, 20, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(0, -148, 144, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fffdf7';
+    ctx.strokeStyle = '#e6a100';
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.ellipse(0, -156, 142, 32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawUpperTierRim() {
+    ctx.save();
+    ctx.translate(PLATE_CX, PLATE_BASE_Y - 156);
+    ctx.strokeStyle = 'rgba(255, 215, 110, 0.78)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 112, 23, 0, 0.1, Math.PI - 0.1);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSingleKaraage(c, k, dynamicEffects = true) {
+    const x = (k.state === 'tower') ? k.renderX : k.x;
+    const y = (k.state === 'tower') ? k.renderY : k.y;
+    const bScale = k.bounceScale || 1;
+
+    c.save();
+    c.translate(x, y);
+
+    const tiltRot = k.state === 'tower' ? towerTilt * 0.72 : 0;
+    c.rotate(k.angle + tiltRot);
+    c.scale(bScale, 2 - bScale * 0.98 > 0.6 ? (1 / Math.sqrt(bScale)) : 1);
+
+    // 連鎖滑り直前のゴールデン油フラッシュ（隣も滑るのが目でクッキリ見える！）
+    if (dynamicEffects && k.slipTimer > 0) {
+      c.fillStyle = 'rgba(255, 230, 60, 0.55)';
+      c.beginPath();
+      c.ellipse(0, 0, k.rx * 1.28, k.ry * 1.28, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // 落ち影
+    c.fillStyle = 'rgba(95, 45, 10, 0.23)';
+    c.beginPath();
+    c.ellipse(2, k.ry * 0.62, k.rx * 0.92, k.ry * 0.42, 0, 0, Math.PI * 2);
+    c.fill();
+
+    // ゴツゴツ衣のアウトライン
+    c.fillStyle = k.colors.rim;
+    for (let i = 0; i < k.lobes.length; i++) {
+      const lb = k.lobes[i];
+      const lx = Math.cos(lb.ang) * k.rx * lb.dist;
+      const ly = Math.sin(lb.ang) * k.ry * lb.dist;
+      c.beginPath();
+      c.ellipse(lx, ly + 2, k.rx * lb.rad + 1.8, k.ry * lb.rad + 1.8, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // きつね色の立体グラデーション
+    const grad = c.createRadialGradient(-k.rx * 0.25, -k.ry * 0.3, k.r * 0.12, 0, 0, k.rx * 1.15);
+    grad.addColorStop(0, k.colors.hi);
+    grad.addColorStop(0.55, k.colors.mid);
+    grad.addColorStop(1, k.colors.low);
+    c.fillStyle = grad;
+
+    c.beginPath();
+    c.ellipse(0, 0, k.rx * 0.86, k.ry * 0.86, 0, 0, Math.PI * 2);
+    c.fill();
+
+    for (let i = 0; i < k.lobes.length; i++) {
+      const lb = k.lobes[i];
+      const lx = Math.cos(lb.ang) * k.rx * lb.dist;
+      const ly = Math.sin(lb.ang) * k.ry * lb.dist;
+      c.beginPath();
+      c.ellipse(lx, ly, k.rx * lb.rad, k.ry * lb.rad, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    for (let i = 0; i < k.flakes.length; i++) {
+      const fl = k.flakes[i];
+      c.fillStyle = fl.light ? 'rgba(255, 240, 185, 0.56)' : 'rgba(155, 72, 12, 0.35)';
+      c.beginPath();
+      c.ellipse(fl.ox * k.rx, fl.oy * k.ry, k.rx * fl.r, k.ry * fl.r * 0.8, 0.4, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    if (k.hasMayo) {
+      c.strokeStyle = '#fffef2';
+      c.lineWidth = Math.max(4.5, k.r * 0.18);
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.beginPath();
+      c.moveTo(-k.rx * 0.55, -k.ry * 0.15);
+      c.lineTo(-k.rx * 0.2, k.ry * 0.22);
+      c.lineTo(k.rx * 0.15, -k.ry * 0.22);
+      c.lineTo(k.rx * 0.52, k.ry * 0.18);
+      c.stroke();
+    }
+
+    // 油のツヤ（積むほど＆油を浴びるほどツヤッツヤに輝く！）
+    const glossAlpha = Math.min(0.95, 0.36 + k.oiliness * 0.56 + (dynamicEffects ? Math.sin(k.sizzlePhase) * 0.08 : 0));
+    c.fillStyle = `rgba(255, 252, 225, ${glossAlpha.toFixed(2)})`;
+    c.beginPath();
+    c.ellipse(-k.rx * 0.26, -k.ry * 0.32, k.rx * 0.36, k.ry * 0.17, -0.35, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = `rgba(255, 255, 255, ${(glossAlpha * 0.88).toFixed(2)})`;
+    c.beginPath();
+    c.arc(-k.rx * 0.44, -k.ry * 0.15, k.r * 0.095, 0, Math.PI * 2);
+    c.fill();
+
+    // 油が溜まって滑りそうな唐揚げは下に大きな黄金しずくがぷるぷる膨らむ
+    if (dynamicEffects && k.oiliness > 0.48) {
+      const dropPulse = 1 + Math.sin(k.sizzlePhase * 1.8) * 0.24;
+      c.fillStyle = 'rgba(255, 208, 35, 0.92)';
+      c.beginPath();
+      c.arc(k.rx * 0.14, k.ry * 0.78, 6.0 * dropPulse, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.arc(k.rx * 0.1, k.ry * 0.74, 2.0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    c.restore();
+  }
+
+  function drawSingleOilPuddle(c, p, timeVal) {
+    c.save();
+    c.translate(p.x, p.y);
+    const pulse = timeVal ? (1 + Math.sin(timeVal * 3 + p.shimmer) * 0.05) : 1;
+    c.fillStyle = `rgba(255, 196, 40, ${(p.alpha * 0.58).toFixed(2)})`;
+    c.beginPath();
+    c.ellipse(0, 0, p.rx * pulse, p.ry * pulse, 0, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = `rgba(255, 252, 215, ${(p.alpha * 0.7).toFixed(2)})`;
+    c.beginPath();
+    c.ellipse(-p.rx * 0.28, -p.ry * 0.22, p.rx * 0.38, p.ry * 0.3, -0.1, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  function drawOilDrops() {
+    for (let i = 0; i < oilDrops.length; i++) {
+      const d = oilDrops[i];
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.fillStyle = 'rgba(255, 196, 18, 0.95)';
+      ctx.strokeStyle = 'rgba(255, 248, 190, 0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -d.r * 1.65);
+      ctx.quadraticCurveTo(d.r * 1.2, 0, 0, d.r);
+      ctx.quadraticCurveTo(-d.r * 1.2, 0, 0, -d.r * 1.65);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-d.r * 0.26, 0, d.r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================
+  // テーブルの食べ物・飲み物10種 ＆ 飾り16種の描画
+  // =========================================================
+  function drawTableFood(tf) {
+    const b = tf.bounce > 0 ? Math.sin(tf.bounce * Math.PI * 3) * tf.bounce * 0.18 : 0;
+    ctx.save();
+    ctx.translate(tf.x, tf.y);
+    ctx.scale(1 + b, 1 - b * 0.7);
+
+    ctx.fillStyle = 'rgba(100, 55, 15, 0.18)';
+    ctx.beginPath();
+    ctx.ellipse(2, 18, tf.r * 0.95, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    switch (tf.id) {
+      case 'soup':
+        ctx.beginPath();
+        ctx.arc(28, 2, 12, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.stroke();
+        ctx.fillStyle = '#fff3e0';
+        roundRectPath(ctx, -28, -18, 56, 40, 12);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.ellipse(0, -14, 23, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e09f3e';
+        ctx.fillRect(-8, -17, 6, 5);
+        ctx.fillRect(4, -15, 6, 5);
+        break;
+      case 'onigiri':
+        ctx.fillStyle = '#8ecae6';
+        ctx.beginPath();
+        ctx.ellipse(0, 10, 48, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (let o = -1; o <= 1; o += 2) {
+          ctx.save();
+          ctx.translate(o * 15, 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.moveTo(0, -24);
+          ctx.quadraticCurveTo(20, 8, 16, 12);
+          ctx.lineTo(-16, 12);
+          ctx.quadraticCurveTo(-20, 8, 0, -24);
+          ctx.fill();
+          ctx.fillStyle = '#2b2d42';
+          ctx.fillRect(-9, -1, 18, 13);
+          ctx.restore();
+        }
+        break;
+      case 'potsalad':
+        ctx.fillStyle = '#90be6d';
+        ctx.beginPath();
+        ctx.ellipse(0, 10, 40, 15, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff8dc';
+        ctx.beginPath();
+        ctx.arc(-8, 2, 16, 0, Math.PI * 2);
+        ctx.arc(10, 3, 15, 0, Math.PI * 2);
+        ctx.arc(1, -8, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#43aa8b';
+        ctx.beginPath();
+        ctx.arc(-10, 0, 4, 0, Math.PI * 2);
+        ctx.arc(9, -3, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f94144';
+        ctx.beginPath();
+        ctx.arc(2, -9, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'edamame':
+        ctx.fillStyle = '#f4a261';
+        ctx.beginPath();
+        ctx.ellipse(0, 8, 38, 15, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#70e000';
+        for (let e = 0; e < 5; e++) {
+          ctx.save();
+          ctx.translate((e - 2) * 9, -2 + (e % 2) * 5);
+          ctx.rotate(e * 0.6);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 12, 5.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        break;
+      case 'tomato':
+        ctx.fillStyle = '#fff1e6';
+        ctx.beginPath();
+        ctx.ellipse(0, 8, 36, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        [[-12, 1], [11, 2], [0, -6]].forEach(([tx, ty]) => {
+          ctx.fillStyle = '#ff4d4d';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#38b000';
+          ctx.beginPath();
+          ctx.arc(tx, ty - 9, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(tx - 4, ty - 4, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      case 'mugicha': {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.beginPath();
+        ctx.moveTo(-22, -28);
+        ctx.lineTo(22, -28);
+        ctx.lineTo(17, 20);
+        ctx.lineTo(-17, 20);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(168, 88, 24, 0.82)';
+        ctx.beginPath();
+        ctx.moveTo(-19, -14);
+        ctx.lineTo(19, -14);
+        ctx.lineTo(15, 18);
+        ctx.lineTo(-15, 18);
+        ctx.closePath();
+        ctx.fill();
+        const iceY = Math.sin(globalTime * 2.5) * 2.5;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+        ctx.fillRect(-11, -13 + iceY, 10, 9);
+        ctx.fillRect(2, -11 - iceY, 9, 9);
+        break;
+      }
+      case 'orange':
+        ctx.strokeStyle = '#ff4d6d';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(4, -8);
+        ctx.lineTo(14, -38);
+        ctx.lineTo(24, -40);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+        ctx.beginPath();
+        ctx.moveTo(-21, -24);
+        ctx.lineTo(21, -24);
+        ctx.lineTo(16, 20);
+        ctx.lineTo(-16, 20);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffa200';
+        ctx.beginPath();
+        ctx.moveTo(-18, -12);
+        ctx.lineTo(18, -12);
+        ctx.lineTo(14, 18);
+        ctx.lineTo(-14, 18);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      case 'pudding': {
+        const wobble = Math.sin(globalTime * 4.2) * 1.5;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 12, 36, 13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.moveTo(-22, 10);
+        ctx.lineTo(-15 + wobble, -16);
+        ctx.lineTo(15 + wobble, -16);
+        ctx.lineTo(22, 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#6f370e';
+        ctx.beginPath();
+        ctx.ellipse(wobble, -15, 16, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e63946';
+        ctx.beginPath();
+        ctx.arc(wobble, -22, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'lemonDish':
+        ctx.fillStyle = '#e0fbfc';
+        ctx.beginPath();
+        ctx.ellipse(0, 8, 38, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (let l = -1; l <= 1; l++) {
+          ctx.save();
+          ctx.translate(l * 11, 2 - Math.abs(l) * 2);
+          ctx.rotate(l * 0.35);
+          ctx.fillStyle = '#ffd60a';
+          ctx.beginPath();
+          ctx.arc(0, 0, 14, 0, Math.PI);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#fff9ad';
+          ctx.beginPath();
+          ctx.arc(0, 0, 10, 0, Math.PI);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        break;
+      case 'mayo':
+        ctx.save();
+        ctx.rotate(-0.18);
+        ctx.fillStyle = '#fffdf0';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 20, 32, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff4d4d';
+        ctx.beginPath();
+        ctx.moveTo(-9, -25);
+        ctx.lineTo(9, -25);
+        ctx.lineTo(4, -39);
+        ctx.lineTo(-4, -39);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, 2, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+    }
+    ctx.restore();
+  }
+
+  function drawSingleGarnish(c, g) {
+    c.save();
+    c.translate(g.x, g.y);
+    c.rotate(g.angle);
+    c.scale(g.scale, g.scale);
+
+    switch (g.type % 16) {
+      case 0:
+        c.fillStyle = '#2d933c';
+        c.beginPath();
+        c.arc(-5, 0, 8, 0, Math.PI * 2);
+        c.arc(5, 1, 8, 0, Math.PI * 2);
+        c.arc(0, -6, 8, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#52b788';
+        c.beginPath();
+        c.arc(-2, -3, 5, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 1:
+        c.fillStyle = '#ffd60a';
+        c.beginPath();
+        c.arc(0, -4, 15, 0, Math.PI);
+        c.closePath();
+        c.fill();
+        c.fillStyle = '#fff8a6';
+        c.beginPath();
+        c.arc(0, -4, 11, 0, Math.PI);
+        c.closePath();
+        c.fill();
+        break;
+      case 2:
+        c.fillStyle = '#ffd60a';
+        c.beginPath();
+        c.arc(0, 0, 14, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#fff9bd';
+        c.beginPath();
+        c.arc(0, 0, 10.5, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 3:
+        c.fillStyle = '#ff3b3b';
+        c.beginPath();
+        c.arc(0, 1, 12, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#38b000';
+        c.beginPath();
+        c.arc(0, -10, 4, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(-4, -3, 3, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 4:
+        drawStarShape(c, 0, 0, 5, 14, 7, '#ff7b00');
+        break;
+      case 5:
+        c.strokeStyle = '#e0c097';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(-4, 14);
+        c.lineTo(-4, -18);
+        c.stroke();
+        c.fillStyle = '#ff4d4d';
+        c.beginPath();
+        c.moveTo(-4, -18);
+        c.lineTo(18, -11);
+        c.lineTo(-4, -3);
+        c.closePath();
+        c.fill();
+        break;
+      case 6:
+        c.strokeStyle = '#e0c097';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(-4, 14);
+        c.lineTo(-4, -18);
+        c.stroke();
+        c.fillStyle = '#ffb703';
+        c.beginPath();
+        c.moveTo(-4, -18);
+        c.lineTo(19, -11);
+        c.lineTo(-4, -3);
+        c.closePath();
+        c.fill();
+        break;
+      case 7:
+        c.fillStyle = '#fff1d0';
+        c.beginPath();
+        c.ellipse(0, 4, 11, 8, 0, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#e63946';
+        c.beginPath();
+        c.ellipse(-5, -7, 3.5, 9, -0.25, 0, Math.PI * 2);
+        c.ellipse(5, -7, 3.5, 9, 0.25, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 8:
+        c.strokeStyle = '#52b788';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(-6, 4);
+        c.quadraticCurveTo(0, -14, 7, 4);
+        c.stroke();
+        c.fillStyle = '#e63946';
+        c.beginPath();
+        c.arc(-6, 6, 6.5, 0, Math.PI * 2);
+        c.arc(6, 6, 6.5, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 9:
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(0, 0, 12, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = '#ff758f';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(0, 0, 6, 0, Math.PI * 1.6);
+        c.stroke();
+        break;
+      case 10:
+        c.fillStyle = '#80ed99';
+        for (let k = 0; k < 5; k++) {
+          const a = (k / 5) * Math.PI * 2;
+          c.beginPath();
+          c.arc(Math.cos(a) * 6, Math.sin(a) * 5, 9, 0, Math.PI * 2);
+          c.fill();
+        }
+        break;
+      case 11:
+        c.strokeStyle = '#b7e4c7';
+        c.lineWidth = 3;
+        for (let k = -2; k <= 2; k++) {
+          c.beginPath();
+          c.moveTo(-12, k * 3);
+          c.quadraticCurveTo(0, k * 3 - 5, 12, k * 3 + 2);
+          c.stroke();
+        }
+        break;
+      case 12:
+        c.fillStyle = '#ffca3a';
+        c.beginPath();
+        c.arc(-6, 2, 5.5, 0, Math.PI * 2);
+        c.arc(6, 2, 5.5, 0, Math.PI * 2);
+        c.arc(0, -5, 5.5, 0, Math.PI * 2);
+        c.fill();
+        break;
+      case 13:
+        c.strokeStyle = '#d4a373';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(0, 13);
+        c.lineTo(0, -4);
+        c.stroke();
+        c.fillStyle = '#ff5d8f';
+        c.beginPath();
+        c.arc(-4.5, -8, 5, 0, Math.PI * 2);
+        c.arc(4.5, -8, 5, 0, Math.PI * 2);
+        c.moveTo(-9, -6);
+        c.lineTo(0, 3);
+        c.lineTo(9, -6);
+        c.fill();
+        break;
+      case 14:
+        c.strokeStyle = '#d4a373';
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(0, 13);
+        c.lineTo(0, -4);
+        c.stroke();
+        drawStarShape(c, 0, -9, 5, 9, 4.5, '#ffd166');
+        break;
+      case 15:
+        c.fillStyle = '#70e000';
+        c.fillRect(-3, 2, 6, 9);
+        c.fillStyle = '#2b9348';
+        c.beginPath();
+        c.arc(-6, -1, 7, 0, Math.PI * 2);
+        c.arc(6, -1, 7, 0, Math.PI * 2);
+        c.arc(0, -6, 8, 0, Math.PI * 2);
+        c.fill();
+        break;
+    }
+
+    c.restore();
+  }
+
+  // =========================================================
+  // お飾りバスケット ＆ 中央近くへ大きく置いた「揚げたて唐揚げ特大ザル」
+  // =========================================================
+  function drawGarnishBasket() {
+    ctx.save();
+    ctx.translate(GARNISH_TRAY_CX, GARNISH_TRAY_CY);
+
+    ctx.fillStyle = 'rgba(95, 50, 15, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 14, 96, 35, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#e6b37a';
+    ctx.strokeStyle = '#b57c40';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 92, 33, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff9ec';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 78, 25, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    for (let i = 0; i < garnishes.length; i++) {
+      if (garnishes[i].state === 'basket') {
+        drawSingleGarnish(ctx, garnishes[i]);
+      }
+    }
+  }
+
+  function drawKaraageBasket() {
+    ctx.save();
+    ctx.translate(BASKET_CX, BASKET_CY);
+
+    // 特大ザルの影
+    ctx.fillStyle = 'rgba(90, 45, 10, 0.26)';
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 178, 66, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 特大竹ザル本体（中央すぐ右で存在感たっぷり！）
+    const zaruGrad = ctx.createRadialGradient(0, -12, 24, 0, 6, 175);
+    zaruGrad.addColorStop(0, '#f6d492');
+    zaruGrad.addColorStop(0.75, '#dca454');
+    zaruGrad.addColorStop(1, '#ae7428');
+    ctx.fillStyle = zaruGrad;
+    ctx.strokeStyle = '#965f1b';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 170, 62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 竹編み目のディテール線
+    ctx.strokeStyle = 'rgba(150, 95, 27, 0.24)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 142, 48, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 大きな白い天ぷら敷紙
+    ctx.fillStyle = '#fffdf7';
+    ctx.beginPath();
+    ctx.moveTo(-132, 2);
+    ctx.lineTo(-4, -42);
+    ctx.lineTo(136, 4);
+    ctx.lineTo(8, 46);
+    ctx.closePath();
+    ctx.fill();
+
+    // 崩れ山蓄積で次の唐揚げが大きくなっているときのキラキラ黄金オーラ！
+    const scaleBonus = getNextKaraageScale() - 1.0;
+    if (scaleBonus > 0.08) {
+      ctx.strokeStyle = `rgba(255, 215, 55, ${Math.min(0.85, 0.35 + scaleBonus * 0.9).toFixed(2)})`;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 180 + Math.sin(globalTime * 4.5) * 5, 69, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    const basketKaraages = karaages
+      .filter(k => k.state === 'basket')
+      .sort((a, b) => a.y - b.y);
+    for (let i = 0; i < basketKaraages.length; i++) {
+      drawSingleKaraage(ctx, basketKaraages[i], true);
+    }
+  }
+
+  // =========================================================
+  // 修正3：左端の高さ記録ゲージ（空の丸のままにせず、段階ごとにミニタワーの絵が鮮やかに溜まる！）
+  // =========================================================
+  function drawHeightRecordBoard() {
+    const bx = 18;
+    const by = 52;
+    const bw = 104;
+    const bh = 755;
+
+    ctx.save();
+
+    // 木製身長計ボード背景
+    ctx.fillStyle = 'rgba(110, 65, 20, 0.22)';
+    roundRectPath(ctx, bx + 4, by + 6, bw, bh, 24);
+    ctx.fill();
+
+    const boardGrad = ctx.createLinearGradient(bx, by, bx + bw, by);
+    boardGrad.addColorStop(0, '#fff7e2');
+    boardGrad.addColorStop(1, '#fae2b0');
+    ctx.fillStyle = boardGrad;
+    ctx.strokeStyle = '#d4944a';
+    ctx.lineWidth = 5.5;
+    roundRectPath(ctx, bx, by, bw, bh, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    // 頂上のキラキラ王冠
+    ctx.fillStyle = '#ffb703';
+    ctx.strokeStyle = '#d48800';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(bx + 28, by + 36);
+    ctx.lineTo(bx + 23, by + 16);
+    ctx.lineTo(bx + 39, by + 26);
+    ctx.lineTo(bx + 52, by + 11);
+    ctx.lineTo(bx + 65, by + 26);
+    ctx.lineTo(bx + 81, by + 16);
+    ctx.lineTo(bx + 76, by + 36);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 左側の高さ温度計バー
+    const gaugeBottom = by + bh - 26;
+    const gaugeTop = by + 56;
+    const gaugeMaxH = gaugeBottom - gaugeTop;
+    const maxScalePx = 455;
+
+    ctx.fillStyle = '#ebd09e';
+    roundRectPath(ctx, bx + 13, gaugeTop, 14, gaugeMaxH, 7);
+    ctx.fill();
+
+    // 過去最高到達ラインの淡いゴールドバー
+    const maxRatio = Math.min(1, maxTowerHeightPx / maxScalePx);
+    if (maxRatio > 0) {
+      const mh = gaugeMaxH * maxRatio;
+      ctx.fillStyle = 'rgba(255, 209, 102, 0.55)';
+      roundRectPath(ctx, bx + 13, gaugeBottom - mh, 14, mh, 7);
+      ctx.fill();
+    }
+
+    // 現在のタワー高さバー
+    const curRatio = Math.min(1, currentTowerHeightPx / maxScalePx);
+    if (curRatio > 0) {
+      const ch = gaugeMaxH * curRatio;
+      ctx.fillStyle = '#ff8800';
+      roundRectPath(ctx, bx + 13, gaugeBottom - ch, 14, ch, 7);
+      ctx.fill();
+    }
+
+    // 8段階すべてのスロットにミニタワー絵を描画！
+    // 未達成の段も「空の丸」ではなく可愛い薄色シルエットのミニタワー見本が見え、
+    // 積んで到達するたびに鮮やかな金メダル＋立体ミニ唐揚げタワー絵として溜まっていく！
+    for (let r = 0; r < RECORD_LEVELS.length; r++) {
+      const rec = RECORD_LEVELS[r];
+      const slotY = gaugeBottom - ((r + 0.85) / RECORD_LEVELS.length) * (gaugeMaxH - 12);
+      const slotX = bx + 65;
+
+      // 目盛り横線
+      ctx.strokeStyle = rec.unlocked ? '#ff8800' : '#d4944a';
+      ctx.lineWidth = rec.unlocked ? 3 : 2;
+      ctx.beginPath();
+      ctx.moveTo(bx + 11, slotY);
+      ctx.lineTo(bx + 33, slotY);
+      ctx.stroke();
+
+      const pop = rec.unlocked ? (1 + Math.sin(rec.popAnim * Math.PI) * 0.45) : 1;
+      ctx.save();
+      ctx.translate(slotX, slotY);
+      ctx.scale(pop, pop);
+
+      // メダル台紙
+      if (rec.unlocked) {
+        ctx.fillStyle = r >= 6 ? '#ffe066' : '#ffffff';
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.lineWidth = 3.5;
+      } else {
+        ctx.fillStyle = 'rgba(255, 248, 232, 0.75)';
+        ctx.strokeStyle = 'rgba(212, 148, 74, 0.4)';
+        ctx.lineWidth = 2;
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, 27, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // ミニタワー絵を描く（未達成時は半透明シルエット、達成時は美味しそうなフルカラー！）
+      ctx.globalAlpha = rec.unlocked ? 1.0 : 0.26;
+
+      // ミニお皿（高段階は2段皿や金皿になる！）
+      ctx.fillStyle = r >= 4 ? '#f4a261' : '#5fa8d3';
+      ctx.beginPath();
+      ctx.ellipse(0, 15, 18, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 段階数に応じた高さのミニ唐揚げ山！
+      const miniCount = rec.count;
+      for (let m = 0; m < miniCount; m++) {
+        const row = Math.floor(m / 2);
+        const isSingleTop = (m === miniCount - 1 && miniCount % 2 === 1);
+        const col = (m % 2 === 0) ? -1 : 1;
+        const mx = (miniCount === 1 || isSingleTop) ? 0 : col * 6.2;
+        const my = 11 - row * 6.2 - (m % 2) * 1.4;
+
+        ctx.fillStyle = '#9c4a08';
+        ctx.beginPath();
+        ctx.ellipse(mx, my + 1, 7.6, 5.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = m % 2 === 0 ? '#ea9628' : '#f7b244';
+        ctx.beginPath();
+        ctx.ellipse(mx, my, 7.0, 5.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ミニ唐揚げのツヤ
+        ctx.fillStyle = '#fff5cc';
+        ctx.beginPath();
+        ctx.arc(mx - 2.2, my - 1.6, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 3段目以上にはパセリやお子様旗もちょこんと付く！
+      if (r >= 2) {
+        ctx.fillStyle = '#38b000';
+        ctx.beginPath();
+        ctx.arc(-11, 12, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (r >= 4) {
+        const topFlagY = 10 - Math.floor((miniCount - 1) / 2) * 6.2 - 11;
+        ctx.strokeStyle = '#d4a373';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(0, topFlagY + 8);
+        ctx.lineTo(0, topFlagY - 3);
+        ctx.stroke();
+        ctx.fillStyle = '#ff4d4d';
+        ctx.beginPath();
+        ctx.moveTo(0, topFlagY - 3);
+        ctx.lineTo(10, topFlagY + 0.5);
+        ctx.lineTo(0, topFlagY + 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    // 最高記録位置の赤い三角フラッグマーカー
+    if (maxRatio > 0.02) {
+      const flagY = gaugeBottom - gaugeMaxH * maxRatio;
+      ctx.fillStyle = '#ff3b3b';
+      ctx.beginPath();
+      ctx.moveTo(bx + 7, flagY);
+      ctx.lineTo(bx + 34, flagY - 8);
+      ctx.lineTo(bx + 34, flagY + 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 湯気・キラキラ・マヨ線・共通図形ヘルパー
+  // =========================================================
+  function drawSteams() {
+    for (let i = 0; i < steams.length; i++) {
+      const s = steams[i];
+      const alpha = Math.max(0, s.alpha * s.life);
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.arc(s.x + s.r * 0.55, s.y - s.r * 0.25, s.r * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawSparkles() {
+    for (let i = 0; i < sparkles.length; i++) {
+      const sp = sparkles[i];
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, sp.life);
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate(sp.rot);
+      if (sp.star) {
+        drawStarShape(ctx, 0, 0, 5, sp.r * 1.4, sp.r * 0.6, sp.color);
+      } else {
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, sp.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMayoSquiggles() {
+    for (let i = 0; i < mayoSquiggles.length; i++) {
+      const m = mayoSquiggles[i];
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, m.life * 1.4);
+      ctx.strokeStyle = '#fffef0';
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(m.x1, m.y1);
+      const curX = m.x1 + (m.tx - m.x1) * m.anim;
+      const curY = m.y1 + (m.ty - m.y1) * m.anim;
+      const midX = (m.x1 + curX) * 0.5;
+      const midY = (m.y1 + curY) * 0.5 - 75 * m.anim;
+      ctx.quadraticCurveTo(midX, midY, curX, curY);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
+    c.closePath();
+  }
+
+  function drawStarShape(c, cx, cy, spikes, outerR, innerR, color) {
+    c.fillStyle = color;
+    c.beginPath();
+    let rot = -Math.PI * 0.5;
+    const step = Math.PI / spikes;
+    c.moveTo(cx, cy - outerR);
+    for (let i = 0; i < spikes; i++) {
+      c.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+      rot += step;
+      c.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+      rot += step;
+    }
+    c.closePath();
+    c.fill();
+  }
+
+  // =========================================================
+  // ゲーム起動
+  // =========================================================
+  initWorld();
+
+  let prevTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, Math.max(0.001, (now - prevTime) / 1000));
+    prevTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
