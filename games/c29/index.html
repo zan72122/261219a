@@ -1,0 +1,2312 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>うらおもて ぜったい あわない</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    background: #fdf3d7;
+    font-family: sans-serif;
+  }
+
+  #app {
+    position: relative;
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* 背景と4場面の飾りレイヤー */
+  #scene-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    transition: background 1.4s ease;
+    pointer-events: none;
+  }
+
+  #scene-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* 場面切り替わり時の光のカーテン演出 */
+  #stage-flash {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.55s ease;
+  }
+
+  /* 逃げたタイルの足跡＆連鎖リングを描くキャンバス */
+  #trace-canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  /* 画面外周に溜まっていく逃げタイル＆奇妙な絵ステッカー層 */
+  #roam-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+  }
+
+  .roamer {
+    position: absolute;
+    width: 72px;
+    height: 72px;
+    margin-left: -36px;
+    margin-top: -36px;
+    pointer-events: auto;
+    cursor: grab;
+    filter: drop-shadow(0 5px 8px rgba(0,0,0,0.22));
+    transition: transform 0.14s ease-out;
+    will-change: transform, left, top;
+  }
+
+  .roamer-card {
+    width: 100%;
+    height: 100%;
+    background: #fffef8;
+    border: 3.5px solid #ff70a6;
+    border-radius: 18px;
+    padding: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .roamer:active {
+    cursor: grabbing;
+    transform: scale(1.24) rotate(8deg) !important;
+  }
+
+  .roamer .legs {
+    position: absolute;
+    bottom: -12px;
+    left: 50%;
+    width: 40px;
+    height: 18px;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+
+  /* 盤面からぴょこぴょこ逃走中のランナー（ステップ軌道がはっきり見える） */
+  .escape-runner {
+    position: fixed;
+    z-index: 90;
+    pointer-events: none;
+    background: #fffdf5;
+    border: 4px solid #ff477e;
+    border-radius: 18px;
+    padding: 6px;
+    box-shadow: 0 12px 20px rgba(0,0,0,0.26);
+    transition: left 0.22s cubic-bezier(0.34, 1.45, 0.64, 1),
+                top 0.22s cubic-bezier(0.34, 1.45, 0.64, 1),
+                transform 0.22s ease;
+  }
+
+  .escape-runner .runner-legs {
+    position: absolute;
+    bottom: -16px;
+    left: 50%;
+    width: 48px;
+    height: 22px;
+    transform: translateX(-50%);
+  }
+
+  /* 上部バー：大型化した段階アイコン（朝→昼→夕方→夜）＋足跡メーター＋音ボタン */
+  #top-bar {
+    position: relative;
+    z-index: 12;
+    height: 68px;
+    padding: 8px 18px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+
+  .hud-pill {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 3px solid #ffffff;
+    border-radius: 999px;
+    padding: 6px 14px;
+    box-shadow: 0 5px 14px rgba(0,0,0,0.13);
+  }
+
+  #stage-pill {
+    position: relative;
+    gap: 12px;
+    padding: 6px 16px;
+  }
+
+  .stage-step-arrow {
+    width: 12px;
+    height: 12px;
+    opacity: 0.45;
+    flex-shrink: 0;
+  }
+
+  .stage-dot {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(245, 242, 235, 0.85);
+    opacity: 0.52;
+    transform: scale(0.9);
+    transition: all 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+    cursor: pointer;
+  }
+
+  .stage-dot.active {
+    opacity: 1;
+    transform: scale(1.16);
+    background: #fff8d6;
+    box-shadow: 0 0 0 4px #ffb703, 0 6px 14px rgba(255, 165, 0, 0.35);
+  }
+
+  .stage-progress-ring {
+    position: absolute;
+    inset: -5px;
+    width: 58px;
+    height: 58px;
+    pointer-events: none;
+    transform: rotate(-90deg);
+    display: none;
+  }
+
+  .stage-dot.active .stage-progress-ring {
+    display: block;
+  }
+
+  .trace-meter {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 52px;
+    max-width: 240px;
+    overflow: hidden;
+  }
+
+  .mini-footprint {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    animation: popIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  #sound-btn {
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    border: 3px solid #fff;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 4px 10px rgba(0,0,0,0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  /* メインの24枚タイル盤面（6×4） */
+  #board-wrap {
+    position: relative;
+    z-index: 5;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 32px 14px;
+    min-height: 0;
+  }
+
+  #board {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    grid-template-rows: repeat(4, 1fr);
+    gap: clamp(9px, 1.45vmin, 16px);
+    width: min(86vw, 980px);
+    height: min(70dvh, 560px);
+  }
+
+  .slot {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    perspective: 750px;
+  }
+
+  /* 連鎖が伝わる波紋リング（目で追えるざわつき波） */
+  .chain-ring {
+    position: absolute;
+    inset: -6px;
+    border-radius: 24px;
+    border: 5px solid #ffbe0b;
+    box-shadow: 0 0 18px rgba(255, 112, 166, 0.65);
+    pointer-events: none;
+    z-index: 30;
+    animation: ringExpand 0.58s ease-out forwards;
+  }
+
+  @keyframes ringExpand {
+    0%   { transform: scale(0.82); opacity: 1; border-color: #ff006e; }
+    60%  { transform: scale(1.12); opacity: 0.9; border-color: #ffbe0b; }
+    100% { transform: scale(1.24); opacity: 0; border-color: #4cc9f0; }
+  }
+
+  /* スロットに残る「逃げた跡」スタンプ */
+  .slot-scar {
+    position: absolute;
+    inset: 4px;
+    border: 3.5px dashed rgba(110, 75, 45, 0.42);
+    background: rgba(255, 248, 225, 0.36);
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 0.25s;
+    pointer-events: none;
+  }
+
+  .slot-scar.visible {
+    opacity: 1;
+  }
+
+  .tile {
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    transform-style: preserve-3d;
+    transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
+    will-change: transform;
+  }
+
+  .tile.flipped {
+    transform: rotateY(180deg);
+  }
+
+  /* いたずらタイルが隙間から絵柄をチラ見せする角度 */
+  .tile.peeking {
+    transform: rotateY(135deg) translateY(-6px) rotateZ(-4deg);
+  }
+
+  /* タイルがその場でひょいっと横に逃げる（かわす）動き */
+  .tile.dodging {
+    transition: transform 0.24s cubic-bezier(0.34, 1.6, 0.64, 1) !important;
+  }
+
+  .tile.dragging {
+    transition: none !important;
+    z-index: 60;
+    filter: drop-shadow(0 16px 22px rgba(0,0,0,0.28));
+  }
+
+  .tile-face {
+    position: absolute;
+    inset: 0;
+    border-radius: clamp(14px, 2vmin, 22px);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    box-shadow: 0 6px 0 rgba(0,0,0,0.15), 0 8px 14px rgba(0,0,0,0.12);
+  }
+
+  /* 裏面：単一オレンジを廃止し、パステル多色＋4種の模様＋キョロ目＋端っこチラ見えアイコン */
+  .tile-back {
+    background: var(--card-bg, #ff9ebb);
+    border: 4px solid #ffffff;
+    transition: background 0.9s ease;
+  }
+
+  .tile-back.pat-dots {
+    background-image: radial-gradient(rgba(255,255,255,0.42) 22%, transparent 23%);
+    background-size: 18px 18px;
+  }
+
+  .tile-back.pat-stripes {
+    background-image: repeating-linear-gradient(
+      45deg,
+      rgba(255,255,255,0.28) 0px,
+      rgba(255,255,255,0.28) 8px,
+      transparent 8px,
+      transparent 16px
+    );
+  }
+
+  .tile-back.pat-checks {
+    background-image: linear-gradient(90deg, rgba(255,255,255,0.24) 50%, transparent 50%),
+                      linear-gradient(rgba(255,255,255,0.24) 50%, transparent 50%);
+    background-size: 20px 20px;
+  }
+
+  .tile-back.pat-waves {
+    background-image: radial-gradient(circle at 50% 0%, rgba(255,255,255,0.34) 30%, transparent 32%);
+    background-size: 22px 14px;
+  }
+
+  .tile-back-inner {
+    width: 80%;
+    height: 80%;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.25);
+    border: 2.5px dashed rgba(255,255,255,0.85);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    position: relative;
+  }
+
+  .shy-eyes {
+    display: flex;
+    gap: 6px;
+    transition: transform 0.22s;
+  }
+
+  .tile.nervous .shy-eyes,
+  .tile.idle-wiggle .shy-eyes {
+    transform: scale(1.28) translateY(-2px);
+  }
+
+  .shy-eye {
+    width: 13px;
+    height: 13px;
+    background: #fff;
+    border-radius: 50%;
+    border: 1.5px solid rgba(0,0,0,0.15);
+    position: relative;
+  }
+
+  .shy-eye::after {
+    content: '';
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: #3b2818;
+    border-radius: 50%;
+    top: 3px;
+    left: var(--pupil-x, 4px);
+    transition: left 0.2s;
+  }
+
+  .shy-mouth {
+    width: 14px;
+    height: 6px;
+    border-bottom: 2.5px solid rgba(255,255,255,0.95);
+    border-radius: 0 0 10px 10px;
+  }
+
+  /* タイル表面（絵柄面）：旧絵と新絵の2層を持って目の前でモーフィング書き換わりを見せる */
+  .tile-front {
+    background: #fffef9;
+    border: 4.5px solid var(--tile-front-border, #ffd166);
+    transform: rotateY(180deg);
+    padding: 4%;
+  }
+
+  .tile-front.weird-glow {
+    background: radial-gradient(circle at 50% 45%, #ffffff 42%, #fff0c2 100%);
+    border-color: #ff477e;
+  }
+
+  .art-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .art-box {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.22s ease;
+  }
+
+  .art-box svg {
+    width: 94%;
+    height: 94%;
+    overflow: visible;
+  }
+
+  /* 書き換わる瞬間の旧絵柄ゴースト＆ポフッ煙エフェクト */
+  .old-art-ghost {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    animation: ghostMorphOut 0.62s ease-out forwards;
+  }
+
+  .old-art-ghost svg {
+    width: 94%;
+    height: 94%;
+  }
+
+  @keyframes ghostMorphOut {
+    0%   { transform: scale(1) rotate(0deg); opacity: 1; filter: brightness(1); }
+    45%  { transform: scale(1.28) rotate(-14deg); opacity: 0.85; filter: brightness(1.4); }
+    100% { transform: scale(0.15) rotate(28deg); opacity: 0; }
+  }
+
+  @keyframes newArtPop {
+    0%   { transform: scale(0.1) rotate(-25deg); opacity: 0; }
+    45%  { transform: scale(0.2) rotate(-15deg); opacity: 0.2; }
+    78%  { transform: scale(1.24) rotate(8deg); opacity: 1; }
+    100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  }
+
+  .art-box.morph-in {
+    animation: newArtPop 0.64s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .poof-cloud {
+    position: absolute;
+    inset: -8%;
+    pointer-events: none;
+    z-index: 15;
+    animation: poofBurst 0.58s ease-out forwards;
+  }
+
+  @keyframes poofBurst {
+    0%   { transform: scale(0.3); opacity: 0.95; }
+    50%  { transform: scale(1.18); opacity: 0.9; }
+    100% { transform: scale(1.45); opacity: 0; }
+  }
+
+  /* 隣のタイルへ広がる連鎖ざわつき（表を一瞬見せて絵が変わるのがはっきり見える） */
+  @keyframes chainFlipPeek {
+    0%   { transform: rotateY(0deg) translateY(0) scale(1); }
+    30%  { transform: rotateY(180deg) translateY(-10px) scale(1.1) rotateZ(-5deg); }
+    72%  { transform: rotateY(180deg) translateY(-6px) scale(1.08) rotateZ(5deg); }
+    100% { transform: rotateY(0deg) translateY(0) scale(1); }
+  }
+
+  .tile.chain-peek {
+    animation: chainFlipPeek 0.86s cubic-bezier(0.34, 1.4, 0.64, 1);
+  }
+
+  @keyframes chainOpenShake {
+    0%   { transform: rotateY(180deg) scale(1) rotateZ(0deg); }
+    30%  { transform: rotateY(180deg) translateY(-10px) scale(1.15) rotateZ(-8deg); }
+    65%  { transform: rotateY(180deg) translateY(-5px) scale(1.12) rotateZ(8deg); }
+    100% { transform: rotateY(180deg) scale(1) rotateZ(0deg); }
+  }
+
+  .tile.chain-open-shake {
+    animation: chainOpenShake 0.68s ease-in-out;
+  }
+
+  /* 表のまま目の前で書き換わる強調拡大バウンス（回転して隠れないよう180degのまま拡大） */
+  @keyframes frontMutateShowcase {
+    0%   { transform: rotateY(180deg) scale(1); z-index: 40; }
+    30%  { transform: rotateY(180deg) translateY(-12px) scale(1.25) rotateZ(-7deg); z-index: 40; }
+    65%  { transform: rotateY(180deg) translateY(-8px) scale(1.22) rotateZ(7deg); z-index: 40; }
+    100% { transform: rotateY(180deg) scale(1); z-index: 1; }
+  }
+
+  .tile.mutating {
+    animation: frontMutateShowcase 0.68s cubic-bezier(0.34, 1.56, 0.64, 1);
+    z-index: 40;
+  }
+
+  @keyframes idleFidget {
+    0%, 100% { transform: rotateY(var(--ry, 0deg)) translateY(0) rotateZ(0deg); }
+    30%      { transform: rotateY(var(--ry, 0deg)) translateY(-8px) rotateZ(-5deg); }
+    65%      { transform: rotateY(var(--ry, 0deg)) translateY(-4px) rotateZ(5deg); }
+  }
+
+  .tile.idle-wiggle {
+    animation: idleFidget 0.65s ease-in-out;
+  }
+
+  @keyframes popIn {
+    0%   { transform: scale(0.1) rotate(-25deg); opacity: 0; }
+    100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  }
+
+  .tile.spawning {
+    animation: popIn 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  /* びっくり汗・変身スターマーク */
+  .emote-bubble {
+    position: absolute;
+    top: -16px;
+    right: -10px;
+    width: 34px;
+    height: 34px;
+    z-index: 45;
+    pointer-events: none;
+    animation: floatPop 0.78s ease-out forwards;
+  }
+
+  @keyframes floatPop {
+    0%   { transform: scale(0.2) translateY(8px); opacity: 0; }
+    35%  { transform: scale(1.25) translateY(-6px); opacity: 1; }
+    100% { transform: scale(0.95) translateY(-22px); opacity: 0; }
+  }
+
+  /* 下部コレクション帯：細い明るいレール（高さ44px）に大きな奇妙な絵（72px）がポップにはみ出して並ぶ！ */
+  #collection-wrap {
+    position: relative;
+    z-index: 10;
+    height: 68px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0 18px 8px;
+    pointer-events: none;
+  }
+
+  #collection-rail {
+    pointer-events: auto;
+    position: relative;
+    height: 42px;
+    min-width: 220px;
+    max-width: 94vw;
+    background: linear-gradient(90deg, rgba(255, 243, 196, 0.92), rgba(255, 224, 238, 0.92), rgba(216, 243, 255, 0.92));
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 3px solid #ffffff;
+    border-radius: 999px;
+    box-shadow: 0 5px 14px rgba(0,0,0,0.12);
+    display: flex;
+    align-items: center;
+    padding: 0 14px 0 8px;
+    gap: 8px;
+  }
+
+  #collection-badge {
+    width: 52px;
+    height: 52px;
+    margin-top: -14px;
+    border-radius: 50%;
+    background: #ffe066;
+    border: 3.5px solid #fff;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.14);
+    cursor: pointer;
+  }
+
+  #collection-track {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 82px;
+    margin-top: -22px;
+    overflow-x: auto;
+    overflow-y: visible;
+    scrollbar-width: none;
+    padding: 4px 6px;
+  }
+
+  #collection-track::-webkit-scrollbar {
+    display: none;
+  }
+
+  .collected-item {
+    width: 70px;
+    height: 70px;
+    border-radius: 20px;
+    background: #fffef9;
+    border: 3.5px solid #ff70a6;
+    flex-shrink: 0;
+    padding: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 5px 10px rgba(0,0,0,0.14);
+    animation: popIn 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+    cursor: pointer;
+  }
+
+  .collected-item svg {
+    width: 96%;
+    height: 96%;
+  }
+
+  .collected-item:active {
+    transform: scale(1.24) rotate(-8deg);
+  }
+
+  /* 飛んでいく演出クローン */
+  .flying-clone {
+    position: fixed;
+    z-index: 99;
+    pointer-events: none;
+    background: #fffef8;
+    border: 3px solid #ff70a6;
+    border-radius: 18px;
+    padding: 3px;
+    box-shadow: 0 8px 16px rgba(0,0,0,0.2);
+    transition: all 0.58s cubic-bezier(0.25, 1.2, 0.5, 1);
+  }
+
+  /* パーティクル */
+  .sparkle {
+    position: fixed;
+    pointer-events: none;
+    z-index: 95;
+    border-radius: 50%;
+    animation: sparkleFly 0.65s ease-out forwards;
+  }
+
+  @keyframes sparkleFly {
+    0%   { transform: translate(0, 0) scale(1); opacity: 1; }
+    100% { transform: translate(var(--dx), var(--dy)) scale(0.1); opacity: 0; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- 背景＆4場面の飾りSVG（各場面に飾り18〜21個配置） -->
+  <div id="scene-bg">
+    <svg id="scene-svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice"></svg>
+  </div>
+  <div id="stage-flash"></div>
+
+  <!-- 逃げたタイルの足跡・軌道スタンプキャンバス（蓄積2） -->
+  <canvas id="trace-canvas"></canvas>
+
+  <!-- 逃げ出したタイル＆画面を埋める奇妙な絵ステッカー層 -->
+  <div id="roam-layer"></div>
+
+  <!-- 上部アイコンバー（大型4段階インジケータ＋足跡メーター＋サウンド） -->
+  <div id="top-bar">
+    <div class="hud-pill" id="stage-pill">
+      <!-- 0: 朝の部屋 -->
+      <div class="stage-dot active" data-stage="0">
+        <svg class="stage-progress-ring" viewBox="0 0 60 60">
+          <circle class="ring-fg" cx="30" cy="30" r="26" fill="none" stroke="#ff6b35" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="163.4" stroke-dashoffset="163.4"/>
+        </svg>
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle cx="18" cy="20" r="8" fill="#ff9f1c"/>
+          <path d="M18 4v5M7 10l3.5 3.5M29 10l-3.5 3.5M3 20h5M28 20h5" stroke="#ff9f1c" stroke-width="3" stroke-linecap="round"/>
+          <rect x="4" y="26" width="28" height="5" rx="2.5" fill="#ffd166"/>
+        </svg>
+      </div>
+      <svg class="stage-step-arrow" viewBox="0 0 16 16"><path d="M4 3l8 5-8 5z" fill="#8d99ae"/></svg>
+
+      <!-- 1: 昼の庭 -->
+      <div class="stage-dot" data-stage="1">
+        <svg class="stage-progress-ring" viewBox="0 0 60 60">
+          <circle class="ring-fg" cx="30" cy="30" r="26" fill="none" stroke="#2ec4b6" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="163.4" stroke-dashoffset="163.4"/>
+        </svg>
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle cx="18" cy="13" r="7" fill="#ffb703"/>
+          <path d="M4 30c5-8 23-8 28 0z" fill="#52b788"/>
+          <circle cx="12" cy="25" r="3.8" fill="#ff70a6"/>
+          <circle cx="24" cy="24" r="3.8" fill="#ffd166"/>
+        </svg>
+      </div>
+      <svg class="stage-step-arrow" viewBox="0 0 16 16"><path d="M4 3l8 5-8 5z" fill="#8d99ae"/></svg>
+
+      <!-- 2: 夕方の海辺 -->
+      <div class="stage-dot" data-stage="2">
+        <svg class="stage-progress-ring" viewBox="0 0 60 60">
+          <circle class="ring-fg" cx="30" cy="30" r="26" fill="none" stroke="#f77f00" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="163.4" stroke-dashoffset="163.4"/>
+        </svg>
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle cx="18" cy="19" r="8.5" fill="#ff5400"/>
+          <path d="M3 23q7-4 15 0t15 0v8H3z" fill="#0096c7"/>
+          <path d="M6 28q6-2.5 12 0t12 0" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <svg class="stage-step-arrow" viewBox="0 0 16 16"><path d="M4 3l8 5-8 5z" fill="#8d99ae"/></svg>
+
+      <!-- 3: 夜の星空 -->
+      <div class="stage-dot" data-stage="3">
+        <svg class="stage-progress-ring" viewBox="0 0 60 60">
+          <circle class="ring-fg" cx="30" cy="30" r="26" fill="none" stroke="#8338ec" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="163.4" stroke-dashoffset="163.4"/>
+        </svg>
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle cx="18" cy="18" r="15" fill="#2b275c"/>
+          <path d="M21 7a10 10 0 1 0 8 15 8 8 0 1 1-8-15z" fill="#ffe066"/>
+          <circle cx="10" cy="12" r="2.2" fill="#fff3b0"/>
+          <circle cx="26" cy="11" r="1.8" fill="#ff70a6"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 逃げたタイルの跡メーター（蓄積2） -->
+    <div class="hud-pill">
+      <svg viewBox="0 0 32 32" width="28" height="28">
+        <ellipse cx="11" cy="19" rx="4.2" ry="6.2" transform="rotate(-15 11 19)" fill="#ff595e"/>
+        <circle cx="8" cy="10" r="2.2" fill="#ff595e"/><circle cx="13" cy="9" r="2.2" fill="#ff595e"/>
+        <ellipse cx="22" cy="15" rx="4.2" ry="6.2" transform="rotate(15 22 15)" fill="#8338ec"/>
+        <circle cx="19" cy="6" r="2.2" fill="#8338ec"/><circle cx="24" cy="7" r="2.2" fill="#8338ec"/>
+      </svg>
+      <div class="trace-meter" id="trace-meter"></div>
+    </div>
+
+    <!-- サウンド切替ボタン -->
+    <button id="sound-btn" aria-label="sound">
+      <svg id="sound-icon" viewBox="0 0 32 32" width="26" height="26">
+        <path d="M5 12h6l7-6v20l-7-6H5z" fill="#5c4d7d"/>
+        <path id="sound-waves" d="M22 11q4 5 0 10M25 7q7 9 0 18" stroke="#5c4d7d" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- 24枚のタイル盤面 -->
+  <div id="board-wrap">
+    <div id="board"></div>
+  </div>
+
+  <!-- スリムなコレクションレール（細い帯＋特大70pxの奇妙な絵がポップに並ぶ） -->
+  <div id="collection-wrap">
+    <div id="collection-rail">
+      <div id="collection-badge">
+        <svg viewBox="0 0 40 40" width="40" height="40">
+          <circle cx="20" cy="22" r="13" fill="#ff477e"/>
+          <path d="M11 13l4.5-7 4.5 5 4.5-5 4.5 7z" fill="#ffd166" stroke="#f77f00" stroke-width="1.5"/>
+          <circle cx="15" cy="21" r="2.5" fill="#fff"/><circle cx="25" cy="21" r="2.5" fill="#fff"/>
+          <circle cx="15.5" cy="21" r="1.3" fill="#222"/><circle cx="24.5" cy="21" r="1.3" fill="#222"/>
+          <path d="M15 26q5 5 10 0" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div id="collection-track"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+     1. サウンドシンセサイザー（Web Audio API・外部音源ゼロ・優しいコミカル音）
+     ========================================================================= */
+  let audioCtx = null;
+  let soundOn = true;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freqStart, freqEnd, dur = 0.14, type = 'sine', gainVal = 0.11, delay = 0) {
+    if (!soundOn || !audioCtx) return;
+    const t0 = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + dur);
+    gain.gain.setValueAtTime(0.001, t0);
+    gain.gain.linearRampToValueAtTime(gainVal, t0 + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  const SFX = {
+    flip() {
+      playTone(330, 600, 0.11, 'triangle', 0.12);
+    },
+    almost() {
+      playTone(523, 659, 0.09, 'sine', 0.11, 0);
+      playTone(659, 784, 0.11, 'sine', 0.11, 0.07);
+    },
+    mutate() {
+      playTone(660, 230, 0.15, 'triangle', 0.13, 0);
+      playTone(250, 780, 0.19, 'sine', 0.13, 0.12);
+      playTone(780, 540, 0.13, 'triangle', 0.09, 0.27);
+    },
+    step(i = 0) {
+      const f = 460 + (i % 4) * 110;
+      playTone(f, f * 1.32, 0.08, 'sine', 0.1, 0);
+    },
+    dodge() {
+      playTone(420, 760, 0.1, 'triangle', 0.1);
+    },
+    chain(step = 0) {
+      const base = 390 + (step % 6) * 65;
+      playTone(base, base * 1.24, 0.09, 'sine', 0.075, 0);
+    },
+    pop() {
+      playTone(480, 880, 0.09, 'sine', 0.1);
+    },
+    stage() {
+      [392, 494, 587, 784].forEach((f, i) => {
+        playTone(f, f * 1.03, 0.22, 'sine', 0.09, i * 0.08);
+      });
+    }
+  };
+
+  /* =========================================================================
+     2. 絵柄データ 28種類（4つの時間帯に対応したおとり絵8種 ＋ 奇妙でかわいい絵20種）
+        stage: 0=朝の部屋, 1=昼の庭, 2=夕方の海辺, 3=夜の星空
+     ========================================================================= */
+  const ART_LIST = [
+    // --- 0〜7: 一見ふつうに見えるおとり絵柄（各時間帯2種×4＝8種） ---
+    { // 0: りんご（朝）
+      id: 0, weird: false, stage: 0,
+      svg: `<circle cx="50" cy="54" r="28" fill="#ff4d6d"/>
+            <path d="M50 26c-2-10 6-15 12-14" stroke="#6a994e" stroke-width="5" stroke-linecap="round" fill="none"/>
+            <ellipse cx="62" cy="20" rx="9" ry="5" transform="rotate(-20 62 20)" fill="#80ed99"/>
+            <circle cx="40" cy="52" r="3.5" fill="#2b2d42"/><circle cx="60" cy="52" r="3.5" fill="#2b2d42"/>
+            <circle cx="33" cy="58" r="4" fill="#ff8fa3"/><circle cx="67" cy="58" r="4" fill="#ff8fa3"/>
+            <path d="M44 60q6 6 12 0" stroke="#2b2d42" stroke-width="3" fill="none" stroke-linecap="round"/>`
+    },
+    { // 1: くるまのおもちゃ（朝）
+      id: 1, weird: false, stage: 0,
+      svg: `<rect x="18" y="46" width="64" height="22" rx="10" fill="#ef476f"/>
+            <path d="M30 46l8-16h26l8 16z" fill="#ff8fa3"/>
+            <rect x="38" y="34" width="24" height="11" rx="4" fill="#caf0f8"/>
+            <circle cx="33" cy="69" r="9" fill="#2b2d42"/><circle cx="33" cy="69" r="4" fill="#edf2f4"/>
+            <circle cx="67" cy="69" r="9" fill="#2b2d42"/><circle cx="67" cy="69" r="4" fill="#edf2f4"/>`
+    },
+    { // 2: チューリップ（昼）
+      id: 2, weird: false, stage: 1,
+      svg: `<rect x="47" y="52" width="6" height="28" rx="3" fill="#52b788"/>
+            <ellipse cx="38" cy="68" rx="10" ry="5" transform="rotate(25 38 68)" fill="#74c69d"/>
+            <ellipse cx="62" cy="68" rx="10" ry="5" transform="rotate(-25 62 68)" fill="#74c69d"/>
+            <path d="M26 36c0 18 10 26 24 26s24-8 24-26l-10 8-14-14-14 14z" fill="#ff70a6"/>
+            <circle cx="43" cy="46" r="3" fill="#2b2d42"/><circle cx="57" cy="46" r="3" fill="#2b2d42"/>
+            <path d="M46 53q4 4 8 0" stroke="#2b2d42" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    },
+    { // 3: ひよこ（昼）
+      id: 3, weird: false, stage: 1,
+      svg: `<ellipse cx="50" cy="56" rx="25" ry="23" fill="#ffe066"/>
+            <circle cx="50" cy="34" r="17" fill="#ffd166"/>
+            <polygon points="50,35 43,41 57,41" fill="#f77f00"/>
+            <circle cx="42" cy="31" r="3" fill="#222"/><circle cx="58" cy="31" r="3" fill="#222"/>
+            <path d="M43 78v8M57 78v8" stroke="#f77f00" stroke-width="3.5" stroke-linecap="round"/>`
+    },
+    { // 4: おさかな（夕方）
+      id: 4, weird: false, stage: 2,
+      svg: `<polygon points="74,50 90,35 90,65" fill="#48cae4"/>
+            <ellipse cx="48" cy="50" rx="28" ry="20" fill="#00b4d8"/>
+            <circle cx="34" cy="45" r="4.5" fill="#fff"/><circle cx="33" cy="45" r="2.3" fill="#222"/>
+            <path d="M30 55q6 4 11 0" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+            <path d="M52 42q6 8 0 16" stroke="#90e0ef" stroke-width="3" fill="none" stroke-linecap="round"/>`
+    },
+    { // 5: いちごケーキ（夕方）
+      id: 5, weird: false, stage: 2,
+      svg: `<rect x="22" y="46" width="56" height="30" rx="8" fill="#ffe5ec" stroke="#ffb3c6" stroke-width="3"/>
+            <path d="M22 52q7 7 14 0t14 0 14 0 14 0v-8H22z" fill="#fff"/>
+            <circle cx="50" cy="29" r="9" fill="#ff4d6d"/>
+            <circle cx="42" cy="63" r="2.8" fill="#222"/><circle cx="58" cy="63" r="2.8" fill="#222"/>
+            <path d="M46 69q4 4 8 0" stroke="#222" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    },
+    { // 6: おほしさま（夜）
+      id: 6, weird: false, stage: 3,
+      svg: `<polygon points="50,14 60,36 84,39 66,55 71,79 50,67 29,79 34,55 16,39 40,36" fill="#ffd166" stroke="#f77f00" stroke-width="3" stroke-linejoin="round"/>
+            <circle cx="42" cy="49" r="3.3" fill="#2b2d42"/><circle cx="58" cy="49" r="3.3" fill="#2b2d42"/>
+            <path d="M45 57q5 5 10 0" stroke="#2b2d42" stroke-width="2.8" fill="none" stroke-linecap="round"/>`
+    },
+    { // 7: くまのぬいぐるみ（夜）
+      id: 7, weird: false, stage: 3,
+      svg: `<circle cx="30" cy="28" r="10" fill="#b08968"/><circle cx="70" cy="28" r="10" fill="#b08968"/>
+            <circle cx="50" cy="52" r="26" fill="#ddb892"/>
+            <ellipse cx="50" cy="58" rx="11" ry="8" fill="#fff"/>
+            <circle cx="50" cy="55" r="4" fill="#5c3a21"/>
+            <circle cx="39" cy="46" r="3.3" fill="#222"/><circle cx="61" cy="46" r="3.3" fill="#222"/>`
+    },
+
+    // --- 8〜27: 奇妙でコミカルかわいい絵柄（各時間帯テーマ5種×4＝20種） ---
+    // [stage 0: 朝の部屋テーマの奇妙な絵]
+    { // 8: ドーナツから顔を出すねこ
+      id: 8, weird: true, stage: 0,
+      svg: `<circle cx="50" cy="54" r="30" fill="#f4a261"/>
+            <circle cx="50" cy="54" r="25" fill="#ff70a6"/>
+            <line x1="33" y1="36" x2="38" y2="39" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+            <line x1="65" y1="37" x2="69" y2="33" stroke="#ffee32" stroke-width="3" stroke-linecap="round"/>
+            <line x1="32" y1="68" x2="37" y2="71" stroke="#4cc9f0" stroke-width="3" stroke-linecap="round"/>
+            <line x1="66" y1="68" x2="70" y2="64" stroke="#80ed99" stroke-width="3" stroke-linecap="round"/>
+            <polygon points="36,46 34,27 47,38" fill="#fff"/><polygon points="64,46 66,27 53,38" fill="#fff"/>
+            <circle cx="50" cy="53" r="16" fill="#fff"/>
+            <circle cx="44" cy="51" r="2.8" fill="#222"/><circle cx="56" cy="51" r="2.8" fill="#222"/>
+            <path d="M46 57q4 4 8 0" stroke="#ff477e" stroke-width="2.4" fill="none" stroke-linecap="round"/>`
+    },
+    { // 9: ローラースケートおにぎり
+      id: 9, weird: true, stage: 0,
+      svg: `<path d="M50 16c16 0 32 34 26 48-4 8-48 8-52 0-6-14 10-48 26-48z" fill="#fff" stroke="#adb5bd" stroke-width="2.5"/>
+            <rect x="37" y="48" width="26" height="20" rx="3" fill="#2b2d42"/>
+            <circle cx="42" cy="39" r="3" fill="#222"/><circle cx="58" cy="39" r="3" fill="#222"/>
+            <circle cx="35" cy="43" r="3.5" fill="#ff8fa3"/><circle cx="65" cy="43" r="3.5" fill="#ff8fa3"/>
+            <rect x="24" y="72" width="20" height="8" rx="3" fill="#ef476f"/>
+            <circle cx="28" cy="84" r="4.5" fill="#ffd166"/><circle cx="40" cy="84" r="4.5" fill="#ffd166"/>
+            <rect x="56" y="72" width="20" height="8" rx="3" fill="#ef476f"/>
+            <circle cx="60" cy="84" r="4.5" fill="#ffd166"/><circle cx="72" cy="84" r="4.5" fill="#ffd166"/>`
+    },
+    { // 10: リーゼントぷるぷるプリン
+      id: 10, weird: true, stage: 0,
+      svg: `<ellipse cx="50" cy="78" rx="34" ry="8" fill="#ced4da"/>
+            <path d="M24 76l8-38h36l8 38z" fill="#ffd166"/>
+            <path d="M31 41l1-5h36l1 5q-9 6-19 0t-19 0z" fill="#6f3817"/>
+            <path d="M24 35c-6-16 18-29 40-21 14 5 12 20-2 22-12 2-28 5-38-1z" fill="#4a2511"/>
+            <circle cx="42" cy="57" r="3" fill="#222"/><circle cx="58" cy="57" r="3" fill="#222"/>
+            <path d="M46 65q4 5 8 0" stroke="#222" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    },
+    { // 11: 水玉ティーカップでお風呂ペンギン
+      id: 11, weird: true, stage: 0,
+      svg: `<ellipse cx="50" cy="28" rx="18" ry="20" fill="#3a506b"/>
+            <ellipse cx="50" cy="31" rx="12" ry="14" fill="#fff"/>
+            <polygon points="50,27 44,33 56,33" fill="#ffb703"/>
+            <circle cx="44" cy="23" r="2.6" fill="#111"/><circle cx="56" cy="23" r="2.6" fill="#111"/>
+            <path d="M72 52h9a8 8 0 0 1 0 16h-9" stroke="#ff70a6" stroke-width="5" fill="none"/>
+            <path d="M24 46h52l-6 30a12 12 0 0 1-12 9H42a12 12 0 0 1-12-9z" fill="#ff85a1"/>
+            <circle cx="38" cy="60" r="4" fill="#fff"/><circle cx="52" cy="68" r="4" fill="#fff"/><circle cx="63" cy="58" r="4" fill="#fff"/>
+            <circle cx="32" cy="43" r="5" fill="#caf0f8"/><circle cx="41" cy="41" r="6" fill="#e0fbfc"/><circle cx="66" cy="42" r="5" fill="#caf0f8"/>`
+    },
+    { // 12: マフラーを巻いた首ながーいりんご
+      id: 12, weird: true, stage: 0,
+      svg: `<rect x="43" y="24" width="14" height="36" rx="6" fill="#ffe6a7"/>
+            <circle cx="50" cy="68" r="20" fill="#ef233c"/>
+            <circle cx="50" cy="22" r="12" fill="#ef233c"/>
+            <ellipse cx="57" cy="10" rx="6" ry="3.5" fill="#52b788"/>
+            <circle cx="45" cy="21" r="2.3" fill="#fff"/><circle cx="55" cy="21" r="2.3" fill="#fff"/>
+            <rect x="38" y="42" width="24" height="8" rx="4" fill="#3a86ff"/>
+            <rect x="54" y="46" width="8" height="16" rx="3" fill="#3a86ff"/>`
+    },
+
+    // [stage 1: 昼の庭テーマの奇妙な絵]
+    { // 13: グラサンバナナ・スケボー
+      id: 13, weird: true, stage: 1,
+      svg: `<rect x="20" y="74" width="60" height="7" rx="3.5" fill="#7209b7"/>
+            <circle cx="32" cy="85" r="5" fill="#f72585"/><circle cx="68" cy="85" r="5" fill="#f72585"/>
+            <path d="M35 16c-8 24 0 50 26 55 10-7 8-18-2-22-12-5-15-18-12-33z" fill="#ffd60a" stroke="#fca311" stroke-width="2.5"/>
+            <rect x="28" y="32" width="16" height="10" rx="2" fill="#111"/><rect x="47" y="32" width="16" height="10" rx="2" fill="#111"/>
+            <line x1="44" y1="36" x2="47" y2="36" stroke="#111" stroke-width="3"/>
+            <path d="M38 50q7 6 14 0" stroke="#7f4f24" stroke-width="3" fill="none" stroke-linecap="round"/>`
+    },
+    { // 14: シルクハット紳士ブロッコリー
+      id: 14, weird: true, stage: 1,
+      svg: `<rect x="40" y="54" width="20" height="26" rx="6" fill="#a3b18a"/>
+            <circle cx="34" cy="46" r="14" fill="#40916c"/><circle cx="66" cy="46" r="14" fill="#40916c"/>
+            <circle cx="50" cy="39" r="17" fill="#52b788"/>
+            <rect x="30" y="24" width="40" height="5" rx="2.5" fill="#2b2d42"/>
+            <rect x="37" y="7" width="26" height="18" rx="3" fill="#2b2d42"/>
+            <rect x="37" y="19" width="26" height="4" fill="#ef476f"/>
+            <circle cx="44" cy="44" r="3" fill="#fff"/><circle cx="44" cy="44" r="1.5" fill="#111"/>
+            <circle cx="57" cy="44" r="4.5" stroke="#ffd166" stroke-width="2" fill="none"/>
+            <path d="M43 52c4-3 6 0 7-2 1 2 3-1 7 2" stroke="#2b2d42" stroke-width="2.6" fill="none" stroke-linecap="round"/>`
+    },
+    { // 15: マラカスを振るソンブレロサボテン
+      id: 15, weird: true, stage: 1,
+      svg: `<rect x="38" y="34" width="24" height="46" rx="12" fill="#52b788"/>
+            <path d="M38 56h-10a6 6 0 0 1-6-6v-10a6 6 0 0 1 12 0v6" fill="#52b788"/>
+            <path d="M62 54h10a6 6 0 0 0 6-6v-10a6 6 0 0 0-12 0v6" fill="#52b788"/>
+            <ellipse cx="50" cy="28" rx="28" ry="7" fill="#ffd166" stroke="#f77f00" stroke-width="2.5"/>
+            <path d="M38 26l6-14h12l6 14z" fill="#ef476f"/>
+            <circle cx="22" cy="26" r="8" fill="#ff006e"/><circle cx="78" cy="26" r="8" fill="#ffbe0b"/>
+            <circle cx="44" cy="47" r="2.8" fill="#111"/><circle cx="56" cy="47" r="2.8" fill="#111"/>
+            <path d="M45 55q5 5 10 0" stroke="#111" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    },
+    { // 16: 蝶ネクタイかえるの一輪車
+      id: 16, weird: true, stage: 1,
+      svg: `<circle cx="50" cy="77" r="11" stroke="#3a0ca3" stroke-width="4" fill="none"/>
+            <line x1="50" y1="58" x2="50" y2="77" stroke="#6c757d" stroke-width="4"/>
+            <ellipse cx="50" cy="43" rx="22" ry="16" fill="#80ed99"/>
+            <circle cx="37" cy="27" r="8" fill="#80ed99"/><circle cx="63" cy="27" r="8" fill="#80ed99"/>
+            <circle cx="37" cy="27" r="4" fill="#fff"/><circle cx="37" cy="27" r="2.2" fill="#111"/>
+            <circle cx="63" cy="27" r="4" fill="#fff"/><circle cx="63" cy="27" r="2.2" fill="#111"/>
+            <path d="M39 43q11 9 22 0" stroke="#2b2d42" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+            <polygon points="40,54 50,59 40,64" fill="#ff006e"/><polygon points="60,54 50,59 60,64" fill="#ff006e"/>`
+    },
+    { // 17: しましま靴下をはいたパイナップル
+      id: 17, weird: true, stage: 1,
+      svg: `<path d="M50 28l-12-16 8 14-14-8 12 12h12l12-12-14 8 8-14z" fill="#40916c"/>
+            <ellipse cx="50" cy="48" rx="20" ry="22" fill="#ffb703"/>
+            <path d="M36 36l28 24M64 36l-28 24" stroke="#fb8500" stroke-width="2" opacity="0.5"/>
+            <circle cx="43" cy="45" r="3" fill="#222"/><circle cx="57" cy="45" r="3" fill="#222"/>
+            <path d="M45 53q5 5 10 0" stroke="#222" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+            <path d="M42 68v14h-10a4 4 0 0 0 0 7h15v-21z" fill="#ff4d6d"/>
+            <line x1="37" y1="74" x2="47" y2="74" stroke="#fff" stroke-width="3"/>
+            <path d="M58 68v14h10a4 4 0 0 1 0 7h-15v-21z" fill="#4cc9f0"/>
+            <line x1="53" y1="74" x2="63" y2="74" stroke="#fff" stroke-width="3"/>`
+    },
+
+    // [stage 2: 夕方の海辺テーマの奇妙な絵]
+    { // 18: 王冠タコさんのトロピカルジュース
+      id: 18, weird: true, stage: 2,
+      svg: `<path d="M22 66q-8 12 2 14t10-10m6 2q-2 14 8 12t4-12m8 0q2 14 11 10t-1-14m6-2q12 8 14-2t-12-8" fill="#ff5d8f"/>
+            <circle cx="50" cy="46" r="22" fill="#ff477e"/>
+            <polygon points="36,27 40,13 50,21 60,13 64,27" fill="#ffd166" stroke="#f77f00" stroke-width="2"/>
+            <circle cx="42" cy="44" r="3.5" fill="#fff"/><circle cx="42" cy="44" r="1.8" fill="#111"/>
+            <circle cx="58" cy="44" r="3.5" fill="#fff"/><circle cx="58" cy="44" r="1.8" fill="#111"/>
+            <circle cx="50" cy="53" r="4.5" fill="#ff9ebb"/>
+            <rect x="72" y="42" width="14" height="18" rx="3" fill="#4cc9f0" stroke="#fff" stroke-width="2"/>
+            <path d="M54 53 L77 35 L79 44" stroke="#ffd166" stroke-width="2.5" fill="none"/>`
+    },
+    { // 19: 黄色い長靴をはいて歩くおさかな
+      id: 19, weird: true, stage: 2,
+      svg: `<path d="M42 60v14h-10a5 5 0 0 0 0 10h16v-24z" fill="#ffd60a" stroke="#f77f00" stroke-width="2"/>
+            <path d="M60 60v14h10a5 5 0 0 1 0 10h-16v-24z" fill="#ffd60a" stroke="#f77f00" stroke-width="2"/>
+            <polygon points="75,42 90,28 88,56" fill="#ff70a6"/>
+            <ellipse cx="50" cy="43" rx="27" ry="19" fill="#48cae4"/>
+            <circle cx="35" cy="39" r="5" fill="#fff"/><circle cx="34" cy="39" r="2.5" fill="#111"/>
+            <circle cx="28" cy="48" r="3.5" fill="#ff8fa3"/>
+            <path d="M33 50q6 5 11-1" stroke="#111" stroke-width="2.5" fill="none" stroke-linecap="round"/>`
+    },
+    { // 20: 3段アイスクリームを乗せたリボンかに
+      id: 20, weird: true, stage: 2,
+      svg: `<polygon points="43,34 57,34 50,52" fill="#e0aaff"/>
+            <circle cx="50" cy="31" r="8" fill="#9bf6ff"/><circle cx="50" cy="21" r="7.5" fill="#ffc6ff"/><circle cx="50" cy="12" r="6.5" fill="#fdffb6"/>
+            <ellipse cx="50" cy="66" rx="24" ry="15" fill="#ff595e"/>
+            <circle cx="24" cy="48" r="8" fill="#ff595e"/><circle cx="76" cy="48" r="8" fill="#ff595e"/>
+            <path d="M29 58l-5-6M71 58l5-6" stroke="#ff595e" stroke-width="4"/>
+            <circle cx="42" cy="62" r="3" fill="#fff"/><circle cx="42" cy="62" r="1.5" fill="#111"/>
+            <circle cx="58" cy="62" r="3" fill="#fff"/><circle cx="58" cy="62" r="1.5" fill="#111"/>
+            <polygon points="42,78 50,74 50,82" fill="#ffca3a"/><polygon points="58,78 50,74 50,82" fill="#ffca3a"/>`
+    },
+    { // 21: 虹色パラソルを持つクラゲ
+      id: 21, weird: true, stage: 2,
+      svg: `<path d="M22 32a28 22 0 0 1 56 0z" fill="#ff70a6"/>
+            <path d="M32 32a18 20 0 0 1 36 0z" fill="#ffd166"/>
+            <path d="M50 32v28a5 5 0 0 0 10 0" stroke="#7209b7" stroke-width="3" fill="none" stroke-linecap="round"/>
+            <path d="M32 62a18 16 0 0 1 36 0z" fill="#90e0ef"/>
+            <path d="M36 62q-3 12 2 20M45 62q2 12-2 20M55 62q-2 12 3 20M64 62q3 12-2 20" stroke="#48cae4" stroke-width="3" fill="none" stroke-linecap="round"/>
+            <circle cx="44" cy="55" r="2.6" fill="#222"/><circle cx="56" cy="55" r="2.6" fill="#222"/>`
+    },
+    { // 22: ラッパを吹くまんまる風船ゾウ
+      id: 22, weird: true, stage: 2,
+      svg: `<circle cx="26" cy="48" r="13" fill="#9bf6ff"/><circle cx="68" cy="48" r="11" fill="#9bf6ff"/>
+            <circle cx="48" cy="50" r="22" fill="#a0c4ff"/>
+            <path d="M46 53c-12 2-16 14-6 16" stroke="#a0c4ff" stroke-width="8" stroke-linecap="round" fill="none"/>
+            <polygon points="14,58 36,65 36,71 14,76" fill="#ffd166" stroke="#f77f00" stroke-width="2"/>
+            <circle cx="42" cy="44" r="3" fill="#222"/><circle cx="55" cy="44" r="3" fill="#222"/>
+            <polygon points="48,72 44,79 52,79" fill="#a0c4ff"/>`
+    },
+
+    // [stage 3: 夜の星空テーマの奇妙な絵]
+    { // 23: 空飛ぶUFOバタートースト
+      id: 23, weird: true, stage: 3,
+      svg: `<polygon points="34,62 22,88 78,88 66,62" fill="rgba(128,237,153,0.45)"/>
+            <path d="M32 28a18 14 0 0 1 36 0" fill="#90e0ef" stroke="#48cae4" stroke-width="2.5"/>
+            <rect x="27" y="28" width="46" height="32" rx="8" fill="#f4a261" stroke="#bc6c25" stroke-width="3.5"/>
+            <rect x="43" y="34" width="14" height="11" rx="2" fill="#ffe066"/>
+            <ellipse cx="50" cy="58" rx="36" ry="10" fill="#adb5bd" stroke="#6c757d" stroke-width="2.5"/>
+            <circle cx="30" cy="58" r="3.5" fill="#ffbe0b"/><circle cx="50" cy="60" r="3.5" fill="#fb5607"/><circle cx="70" cy="58" r="3.5" fill="#ff006e"/>`
+    },
+    { // 24: ナイトキャップのおつきさま
+      id: 24, weird: true, stage: 3,
+      svg: `<path d="M58 18a28 28 0 1 0 16 46 22 22 0 1 1-16-46z" fill="#ffe066"/>
+            <path d="M32 25c6-14 26-14 34-3l-14 8z" fill="#7209b7"/>
+            <circle cx="68" cy="22" r="5.5" fill="#fff"/>
+            <path d="M35 46q4 3 8 0M36 56q5 4 9 0" stroke="#5c4d7d" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+            <circle cx="31" cy="51" r="3.5" fill="#ff8fa3"/>
+            <circle cx="74" cy="42" r="8" fill="#ddb892"/><circle cx="69" cy="35" r="3" fill="#ddb892"/><circle cx="79" cy="35" r="3" fill="#ddb892"/>`
+    },
+    { // 25: おひげ雲から星ざあざあ
+      id: 25, weird: true, stage: 3,
+      svg: `<circle cx="34" cy="42" r="15" fill="#caf0f8"/><circle cx="66" cy="42" r="15" fill="#caf0f8"/>
+            <circle cx="50" cy="34" r="19" fill="#e0fbfc"/>
+            <rect x="30" y="38" width="40" height="19" fill="#e0fbfc"/>
+            <circle cx="42" cy="38" r="3" fill="#222"/><circle cx="58" cy="38" r="3" fill="#222"/>
+            <path d="M34 50c6-6 13-2 16 2 3-4 10-8 16-2-5 6-13 5-16 1-3 4-11 5-16-1z" fill="#5c4d7d"/>
+            <polygon points="33,66 35,71 40,71 36,74 38,79 33,76 28,79 30,74 26,71 31,71" fill="#ffd166"/>
+            <polygon points="50,70 52,75 57,75 53,78 55,83 50,80 45,83 47,78 43,75 48,75" fill="#ff70a6"/>
+            <polygon points="67,66 69,71 74,71 70,74 72,79 67,76 62,79 64,74 60,71 65,71" fill="#4cc9f0"/>`
+    },
+    { // 26: 風船でぷかぷかカバさん
+      id: 26, weird: true, stage: 3,
+      svg: `<line x1="30" y1="30" x2="45" y2="54" stroke="#adb5bd" stroke-width="2"/>
+            <line x1="70" y1="28" x2="55" y2="54" stroke="#adb5bd" stroke-width="2"/>
+            <circle cx="28" cy="20" r="11" fill="#ff595e"/><circle cx="72" cy="19" r="11" fill="#ffca3a"/>
+            <ellipse cx="50" cy="64" rx="24" ry="17" fill="#b8c0ff"/>
+            <ellipse cx="50" cy="70" rx="18" ry="11" fill="#ffd6ff"/>
+            <circle cx="43" cy="69" r="2.5" fill="#7209b7"/><circle cx="57" cy="69" r="2.5" fill="#7209b7"/>
+            <circle cx="41" cy="55" r="2.8" fill="#222"/><circle cx="59" cy="55" r="2.8" fill="#222"/>`
+    },
+    { // 27: パンケーキ帽子をかぶったマシュマロおばけ
+      id: 27, weird: true, stage: 3,
+      svg: `<path d="M28 52a22 24 0 0 1 44 0v28l-7-6-7 6-8-6-8 6-7-6-7 6z" fill="#f8f9fa" stroke="#b8c0ff" stroke-width="2.5"/>
+            <ellipse cx="50" cy="30" rx="22" ry="6" fill="#e09f3e"/>
+            <ellipse cx="50" cy="24" rx="19" ry="6" fill="#f4a261"/>
+            <rect x="45" y="16" width="10" height="6" rx="1.5" fill="#ffe066"/>
+            <circle cx="42" cy="50" r="3.5" fill="#2b2d42"/><circle cx="58" cy="50" r="3.5" fill="#2b2d42"/>
+            <ellipse cx="50" cy="59" rx="5" ry="6" fill="#ff70a6"/>`
+    }
+  ];
+
+  const WEIRD_IDS = ART_LIST.filter(a => a.weird).map(a => a.id);
+
+  function getArtSVG(id) {
+    const found = ART_LIST[id] || ART_LIST[0];
+    return `<svg viewBox="0 0 100 100">${found.svg}</svg>`;
+  }
+
+  // 現在の時間帯（朝→昼→夕方→夜）に合った奇妙な絵を優先して選ぶことで「世界が変わった」感覚を明確にする
+  function pickStageWeird(excludeIds = []) {
+    const stagePool = ART_LIST.filter(a => a.weird && a.stage === currentStage && !excludeIds.includes(a.id)).map(a => a.id);
+    if (stagePool.length > 0 && Math.random() < 0.76) {
+      return stagePool[Math.floor(Math.random() * stagePool.length)];
+    }
+    const allPool = WEIRD_IDS.filter(id => !excludeIds.includes(id));
+    const src = allPool.length ? allPool : WEIRD_IDS;
+    return src[Math.floor(Math.random() * src.length)];
+  }
+
+  function pickStageNormal() {
+    const pool = ART_LIST.filter(a => !a.weird && a.stage === currentStage).map(a => a.id);
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  /* =========================================================================
+     3. 4つの時間帯ステージ（裏面も単一色を廃止し、場面ごとの6色パステルパレットで多彩に）
+     ========================================================================= */
+  const STAGES = [
+    {
+      // 0: 朝の部屋（飾り18個）
+      name: 'morning',
+      bg: 'linear-gradient(180deg, #fff6d9 0%, #ffe6b3 68%, #f3cca0 68%, #e6b885 100%)',
+      flash: 'radial-gradient(circle, rgba(255,230,120,0.48) 0%, transparent 75%)',
+      cardPalette: ['#ff8fab', '#ffb703', '#72efdd', '#80ed99', '#a2d2ff', '#cdb4db'],
+      tileBorder: '#ffb703',
+      svg: `
+        <rect x="110" y="72" width="235" height="190" rx="14" fill="#caf0f8" stroke="#fff" stroke-width="10"/>
+        <circle cx="228" cy="148" r="40" fill="#ffd166"/>
+        <line x1="228" y1="72" x2="228" y2="262" stroke="#fff" stroke-width="8"/>
+        <line x1="110" y1="167" x2="345" y2="167" stroke="#fff" stroke-width="8"/>
+        <path d="M95 64h38q10 95-14 205H95z" fill="#ff758f"/>
+        <path d="M322 64h38v205h-24q-24-110-14-205z" fill="#ff758f"/>
+        <path d="M405 58 Q760 124 1120 52" stroke="#d4a373" stroke-width="4" fill="none"/>
+        <polygon points="445,65 485,71 463,112" fill="#ff595e"/>
+        <polygon points="525,75 565,80 543,120" fill="#ffca3a"/>
+        <polygon points="605,84 645,88 623,127" fill="#8ac926"/>
+        <polygon points="685,89 725,91 705,130" fill="#1982c4"/>
+        <polygon points="765,90 805,89 785,129" fill="#6a4c93"/>
+        <polygon points="845,87 885,83 867,124" fill="#ff70a6"/>
+        <polygon points="925,80 965,75 948,116" fill="#4cc9f0"/>
+        <polygon points="1005,71 1045,64 1030,106" fill="#ffd166"/>
+        <circle cx="1045" cy="182" r="46" fill="#fff" stroke="#ffb703" stroke-width="9"/>
+        <line x1="1045" y1="182" x2="1045" y2="154" stroke="#5c4d7d" stroke-width="5" stroke-linecap="round"/>
+        <line x1="1045" y1="182" x2="1067" y2="182" stroke="#ef476f" stroke-width="5" stroke-linecap="round"/>
+        <polygon points="68,540 122,540 112,600 78,600" fill="#e07a5f"/>
+        <ellipse cx="82" cy="518" rx="18" ry="28" transform="rotate(-18 82 518)" fill="#52b788"/>
+        <ellipse cx="108" cy="516" rx="18" ry="28" transform="rotate(18 108 516)" fill="#74c69d"/>
+        <rect x="1045" y="555" width="44" height="44" rx="6" fill="#4cc9f0"/>
+        <rect x="1095" y="555" width="44" height="44" rx="6" fill="#ffd166"/>
+        <polygon points="1092,510 1065,555 1120,555" fill="#ef476f"/>
+        <ellipse cx="600" cy="685" rx="430" ry="74" fill="#ffcad4" opacity="0.72"/>
+      `
+    },
+    {
+      // 1: 昼の庭（飾り20個）
+      name: 'garden',
+      bg: 'linear-gradient(180deg, #72efdd 0%, #caf0f8 56%, #80ed99 56%, #52b788 100%)',
+      flash: 'radial-gradient(circle, rgba(128,237,153,0.48) 0%, transparent 75%)',
+      cardPalette: ['#52b788', '#ffd166', '#ff70a6', '#4cc9f0', '#b5e48c', '#f4a261'],
+      tileBorder: '#52b788',
+      svg: `
+        <circle cx="135" cy="120" r="55" fill="#ffd60a"/>
+        <g fill="#ffffff" opacity="0.94">
+          <ellipse cx="370" cy="112" rx="60" ry="26"/><circle cx="350" cy="96" r="24"/><circle cx="390" cy="98" r="22"/>
+          <ellipse cx="720" cy="92" rx="68" ry="28"/><circle cx="698" cy="76" r="26"/><circle cx="745" cy="78" r="24"/>
+          <ellipse cx="1020" cy="126" rx="56" ry="24"/><circle cx="1002" cy="110" r="20"/>
+        </g>
+        <ellipse cx="260" cy="520" rx="395" ry="125" fill="#74c69d"/>
+        <ellipse cx="940" cy="525" rx="415" ry="132" fill="#40916c"/>
+        <rect x="60" y="425" width="22" height="90" rx="6" fill="#fff"/><rect x="100" y="425" width="22" height="90" rx="6" fill="#fff"/><rect x="140" y="425" width="22" height="90" rx="6" fill="#fff"/>
+        <rect x="1030" y="425" width="22" height="90" rx="6" fill="#fff"/><rect x="1070" y="425" width="22" height="90" rx="6" fill="#fff"/><rect x="1110" y="425" width="22" height="90" rx="6" fill="#fff"/>
+        <rect x="1085" y="295" width="8" height="150" fill="#ddb892"/>
+        <g transform="translate(1089,295)">
+          <animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="7s" repeatCount="indefinite" additive="sum"/>
+          <path d="M0,0 L-18,-36 L14,-36 Z" fill="#ff595e"/><path d="M0,0 L36,-18 L36,14 Z" fill="#ffca3a"/>
+          <path d="M0,0 L18,36 L-14,36 Z" fill="#4cc9f0"/><path d="M0,0 L-36,18 L-36,-14 Z" fill="#ff70a6"/>
+          <circle r="7" fill="#fff"/>
+        </g>
+        <circle cx="95" cy="600" r="18" fill="#ff70a6"/><circle cx="95" cy="600" r="7" fill="#ffd166"/>
+        <circle cx="155" cy="635" r="16" fill="#ffd166"/><circle cx="155" cy="635" r="6" fill="#f77f00"/>
+        <circle cx="1040" cy="620" r="18" fill="#c77dff"/><circle cx="1040" cy="620" r="7" fill="#fff"/>
+        <circle cx="1115" cy="590" r="17" fill="#ff595e"/><circle cx="1115" cy="590" r="6" fill="#ffd166"/>
+        <circle cx="220" cy="590" r="15" fill="#4cc9f0"/><circle cx="220" cy="590" r="6" fill="#fff"/>
+        <g transform="translate(210,240)"><ellipse cx="-9" cy="0" rx="10" ry="13" fill="#ff70a6"/><ellipse cx="9" cy="0" rx="10" ry="13" fill="#ff70a6"/></g>
+        <g transform="translate(970,225)"><ellipse cx="-9" cy="0" rx="10" ry="13" fill="#ffe066"/><ellipse cx="9" cy="0" rx="10" ry="13" fill="#ffe066"/></g>
+      `
+    },
+    {
+      // 2: 夕方の海辺（飾り18個）
+      name: 'beach',
+      bg: 'linear-gradient(180deg, #ff758f 0%, #ffb703 47%, #00b4d8 47%, #48cae4 68%, #ffe5b4 68%, #f4c98e 100%)',
+      flash: 'radial-gradient(circle, rgba(255,140,80,0.52) 0%, transparent 75%)',
+      cardPalette: ['#ff7b00', '#00b4d8', '#ff5d8f', '#ffbe0b', '#2ec4b6', '#b5179e'],
+      tileBorder: '#00b4d8',
+      svg: `
+        <circle cx="600" cy="365" r="98" fill="#ff4d00" opacity="0.9"/>
+        <ellipse cx="230" cy="115" rx="75" ry="22" fill="#ffd6e0" opacity="0.85"/>
+        <ellipse cx="620" cy="95" rx="90" ry="24" fill="#ffe5ec" opacity="0.8"/>
+        <ellipse cx="980" cy="125" rx="70" ry="20" fill="#ffd6e0" opacity="0.85"/>
+        <path d="M290 185q12-12 24 0q12-12 24 0" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/>
+        <path d="M360 215q10-10 20 0q10-10 20 0" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+        <path d="M840 175q12-12 24 0q12-12 24 0" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/>
+        <polygon points="1055,385 1085,385 1078,265 1062,265" fill="#fff"/>
+        <rect x="1060" y="295" width="20" height="18" fill="#ef476f"/>
+        <rect x="1058" y="335" width="24" height="18" fill="#ef476f"/>
+        <circle cx="1070" cy="255" r="11" fill="#ffe066"/>
+        <polygon points="195,375 255,375 243,393 207,393" fill="#9c6644"/>
+        <polygon points="225,315 225,372 255,372" fill="#fff"/>
+        <polygon points="221,325 221,372 198,372" fill="#ffd166"/>
+        <path d="M85 610 Q105 460 135 370" stroke="#9c6644" stroke-width="18" fill="none" stroke-linecap="round"/>
+        <ellipse cx="100" cy="368" rx="42" ry="13" transform="rotate(-22 100 368)" fill="#2a9d8f"/>
+        <ellipse cx="170" cy="368" rx="42" ry="13" transform="rotate(22 170 368)" fill="#2a9d8f"/>
+        <ellipse cx="135" cy="350" rx="38" ry="12" fill="#52b788"/>
+        <path d="M40 430 Q180 418 320 430 T600 430 T880 430 T1160 430" stroke="#fff" stroke-width="4" fill="none" opacity="0.75"/>
+        <path d="M70 485 Q240 472 410 485 T750 485 T1120 485" stroke="#fff" stroke-width="4" fill="none" opacity="0.75"/>
+        <path d="M20 538 Q220 525 420 538 T820 538 T1180 538" stroke="#fff" stroke-width="5" fill="none" opacity="0.88"/>
+        <circle cx="150" cy="635" r="14" fill="#ffcad4"/><circle cx="1030" cy="615" r="15" fill="#e0aaff"/><circle cx="960" cy="650" r="13" fill="#caf0f8"/>
+        <polygon points="240,630 246,643 260,645 249,654 252,668 240,660 228,668 231,654 220,645 234,643" fill="#ff70a6"/>
+        <polygon points="1105,630 1111,643 1125,645 1114,654 1117,668 1105,660 1093,668 1096,654 1085,645 1099,643" fill="#ff9f1c"/>
+      `
+    },
+    {
+      // 3: 夜の星空（飾り21個）
+      name: 'night',
+      bg: 'linear-gradient(180deg, #161847 0%, #312e81 62%, #231f52 62%, #171436 100%)',
+      flash: 'radial-gradient(circle, rgba(160,130,255,0.52) 0%, transparent 75%)',
+      cardPalette: ['#7b61ff', '#f72585', '#4cc9f0', '#ffbe0b', '#9d4edd', '#4895ef'],
+      tileBorder: '#ffe066',
+      svg: `
+        <path d="M165 86a54 54 0 1 0 38 92 42 42 0 1 1-38-92z" fill="#ffe066"/>
+        <circle cx="310" cy="95" r="5" fill="#fff3b0"/><circle cx="440" cy="145" r="4" fill="#fff"/>
+        <circle cx="570" cy="80" r="6" fill="#ffe066"/><circle cx="690" cy="130" r="4.5" fill="#fff"/>
+        <circle cx="820" cy="88" r="5.5" fill="#90e0ef"/><circle cx="950" cy="140" r="4.5" fill="#ffd6ff"/>
+        <circle cx="1075" cy="95" r="6" fill="#ffe066"/><circle cx="250" cy="240" r="4" fill="#fff"/>
+        <circle cx="990" cy="245" r="4.5" fill="#90e0ef"/><circle cx="1125" cy="215" r="3.8" fill="#fff"/>
+        <polyline points="570,80 690,130 820,88 950,140" stroke="rgba(255,255,255,0.36)" stroke-width="2.5" stroke-dasharray="6 6" fill="none"/>
+        <line x1="390" y1="68" x2="325" y2="112" stroke="#ffe066" stroke-width="4" stroke-linecap="round"/>
+        <line x1="910" y1="58" x2="845" y2="102" stroke="#ff70a6" stroke-width="4" stroke-linecap="round"/>
+        <ellipse cx="260" cy="585" rx="430" ry="125" fill="#2b275c"/>
+        <ellipse cx="950" cy="590" rx="430" ry="130" fill="#221e4a"/>
+        <circle cx="110" cy="390" r="22" fill="#ffbe0b" opacity="0.9"/>
+        <circle cx="1095" cy="385" r="22" fill="#ff70a6" opacity="0.9"/>
+        <circle cx="165" cy="560" r="7" fill="#caffbf"/><circle cx="1030" cy="545" r="7" fill="#fdffb6"/><circle cx="1095" cy="610" r="6" fill="#caffbf"/>
+      `
+    }
+  ];
+
+  const BACK_PATTERNS = ['pat-dots', 'pat-stripes', 'pat-checks', 'pat-waves'];
+
+  /* =========================================================================
+     4. ゲーム状態管理（短い遊びでも朝→昼→夕方→夜がしっかり巡る設計）
+     ========================================================================= */
+  const TOTAL_TILES = 24;
+  const COLS = 6;
+  const ROWS = 4;
+  const STAGE_GOAL = 12; // 約12秒、またはめくり3〜4回（1めくり+3.2）ですぐ次の時間帯へ進む！
+
+  let currentStage = 0;
+  let stageProgress = 0;
+  let totalFlips = 0;
+  let escapeCount = 0;
+  let lastActionTime = performance.now();
+
+  const tiles = [];
+  const roamers = [];
+  let openTileIndex = -1;
+  let busyPair = false;
+
+  // DOM参照
+  const appEl = document.getElementById('app');
+  const sceneBgEl = document.getElementById('scene-bg');
+  const sceneSvgEl = document.getElementById('scene-svg');
+  const stageFlashEl = document.getElementById('stage-flash');
+  const traceCanvas = document.getElementById('trace-canvas');
+  const traceCtx = traceCanvas.getContext('2d');
+  const roamLayer = document.getElementById('roam-layer');
+  const boardEl = document.getElementById('board');
+  const collectionTrack = document.getElementById('collection-track');
+  const collectionBadge = document.getElementById('collection-badge');
+  const traceMeter = document.getElementById('trace-meter');
+  const stageDots = Array.from(document.querySelectorAll('.stage-dot'));
+  const soundBtn = document.getElementById('sound-btn');
+  const soundWaves = document.getElementById('sound-waves');
+
+  /* =========================================================================
+     5. キャンバス初期化＆「逃げたタイルのステップ足跡」（蓄積2）描画
+     ========================================================================= */
+  const savedTraces = [];
+
+  function resizeCanvas() {
+    traceCanvas.width = window.innerWidth;
+    traceCanvas.height = window.innerHeight;
+    redrawAllTraces();
+  }
+
+  function drawOneTrace(t) {
+    traceCtx.save();
+    traceCtx.translate(t.x, t.y);
+    traceCtx.rotate(t.rot);
+    traceCtx.globalAlpha = t.isStep ? 0.65 : 0.48;
+    traceCtx.fillStyle = t.color;
+
+    if (!t.isStep) {
+      traceCtx.strokeStyle = t.color;
+      traceCtx.lineWidth = 2.5;
+      traceCtx.setLineDash([5, 5]);
+      traceCtx.beginPath();
+      traceCtx.roundRect(-24, -20, 48, 40, 10);
+      traceCtx.stroke();
+      traceCtx.setLineDash([]);
+    }
+
+    // かわいい左右の足跡スタンプ
+    [-7, 7].forEach((ox, idx) => {
+      const oy = idx === 0 ? 4 : -4;
+      traceCtx.beginPath();
+      traceCtx.ellipse(ox, oy, 4.5, 6.5, 0, 0, Math.PI * 2);
+      traceCtx.fill();
+      [-3.5, 0, 3.5].forEach(tx => {
+        traceCtx.beginPath();
+        traceCtx.arc(ox + tx, oy - 9, 1.9, 0, Math.PI * 2);
+        traceCtx.fill();
+      });
+    });
+    traceCtx.restore();
+  }
+
+  function redrawAllTraces() {
+    traceCtx.clearRect(0, 0, traceCanvas.width, traceCanvas.height);
+    savedTraces.forEach(drawOneTrace);
+  }
+
+  function stampFootprint(x, y, rot, color, isStep = false) {
+    const t = { x, y, rot, color, isStep };
+    savedTraces.push(t);
+    if (savedTraces.length > 140) savedTraces.shift();
+    drawOneTrace(t);
+  }
+
+  function addTraceMeterBadge(color) {
+    escapeCount++;
+    const fp = document.createElement('div');
+    fp.className = 'mini-footprint';
+    fp.innerHTML = `<svg viewBox="0 0 20 20" width="22" height="22">
+      <ellipse cx="10" cy="13" rx="4.5" ry="5.5" fill="${color}"/>
+      <circle cx="5.5" cy="5.5" r="2" fill="${color}"/>
+      <circle cx="10" cy="4.5" r="2" fill="${color}"/>
+      <circle cx="14.5" cy="5.5" r="2" fill="${color}"/>
+    </svg>`;
+    traceMeter.appendChild(fp);
+    if (traceMeter.children.length > 9) {
+      traceMeter.removeChild(traceMeter.firstChild);
+    }
+  }
+
+  window.addEventListener('resize', resizeCanvas);
+
+  /* =========================================================================
+     6. 場面切り替え（朝→昼→夕方→夜の4段階＋タイル裏面パレット＆絵柄世界の連動更新）
+     ========================================================================= */
+  function updateStageProgressRing() {
+    const ratio = Math.min(1, stageProgress / STAGE_GOAL);
+    const activeDot = stageDots[currentStage];
+    if (!activeDot) return;
+    const circle = activeDot.querySelector('.ring-fg');
+    if (circle) {
+      const circum = 163.4;
+      circle.style.strokeDashoffset = `${circum * (1 - ratio)}`;
+    }
+  }
+
+  function applyStage(idx, playChime = false) {
+    currentStage = ((idx % STAGES.length) + STAGES.length) % STAGES.length;
+    stageProgress = 0;
+    const st = STAGES[currentStage];
+
+    sceneBgEl.style.background = st.bg;
+    sceneSvgEl.innerHTML = st.svg;
+    appEl.style.setProperty('--tile-front-border', st.tileBorder);
+
+    // 場面切り替わりの光のフラッシュ演出
+    stageFlashEl.style.background = st.flash;
+    stageFlashEl.style.opacity = '1';
+    setTimeout(() => { stageFlashEl.style.opacity = '0'; }, 480);
+
+    // 各タイルの裏面カラーを新ステージの多彩なパレットに更新（単一色にならない！）
+    tiles.forEach((t, i) => {
+      const col = st.cardPalette[(i + Math.floor(i / COLS)) % st.cardPalette.length];
+      t.backEl.style.setProperty('--card-bg', col);
+      // 裏向きのふつう絵もその時間帯の世界の絵柄へシフト
+      if (!t.flipped && !ART_LIST[t.artId].weird) {
+        setTileArtInstant(t, pickStageNormal());
+      }
+    });
+
+    stageDots.forEach((dot, i) => {
+      dot.classList.toggle('active', i === currentStage);
+      const c = dot.querySelector('.ring-fg');
+      if (c) c.style.strokeDashoffset = '163.4';
+    });
+
+    if (playChime) {
+      SFX.stage();
+      // 段階が進んだ瞬間、盤面全体に波紋が広がり数枚が新しい時間帯の奇妙な絵を見せてざわつく！
+      rippleChain(Math.floor(Math.random() * TOTAL_TILES), 3);
+    }
+  }
+
+  stageDots.forEach(dot => {
+    dot.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      ensureAudio();
+      lastActionTime = performance.now();
+      applyStage(Number(dot.dataset.stage), true);
+    });
+  });
+
+  soundBtn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudio();
+    soundOn = !soundOn;
+    soundWaves.style.display = soundOn ? 'block' : 'none';
+    if (soundOn) SFX.pop();
+  });
+
+  /* =========================================================================
+     7. 目の前で絵が変わるモーフィング演出・波紋リング・感情バブル
+     ========================================================================= */
+  function burstSparkles(cx, cy, count = 10) {
+    const colors = ['#ffd166', '#ff477e', '#4cc9f0', '#80ed99', '#c77dff'];
+    for (let i = 0; i < count; i++) {
+      const sp = document.createElement('div');
+      sp.className = 'sparkle';
+      const size = 9 + Math.random() * 11;
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const dist = 40 + Math.random() * 52;
+      sp.style.width = `${size}px`;
+      sp.style.height = `${size}px`;
+      sp.style.left = `${cx - size / 2}px`;
+      sp.style.top = `${cy - size / 2}px`;
+      sp.style.background = colors[i % colors.length];
+      sp.style.setProperty('--dx', `${Math.cos(ang) * dist}px`);
+      sp.style.setProperty('--dy', `${Math.sin(ang) * dist}px`);
+      document.body.appendChild(sp);
+      setTimeout(() => sp.remove(), 680);
+    }
+  }
+
+  function showEmote(slotEl, type = 'sweat') {
+    const b = document.createElement('div');
+    b.className = 'emote-bubble';
+    if (type === 'sweat') {
+      b.innerHTML = `<svg viewBox="0 0 30 30"><path d="M15 3 C23 14 24 24 15 26 C6 24 7 14 15 3 Z" fill="#4cc9f0" stroke="#fff" stroke-width="2.2"/></svg>`;
+    } else {
+      b.innerHTML = `<svg viewBox="0 0 30 30"><polygon points="15,2 19,11 28,12 21,19 23,28 15,23 7,28 9,19 2,12 11,11" fill="#ffd166" stroke="#ff477e" stroke-width="2"/></svg>`;
+    }
+    slotEl.appendChild(b);
+    setTimeout(() => b.remove(), 780);
+  }
+
+  function showChainRing(slotEl) {
+    const ring = document.createElement('div');
+    ring.className = 'chain-ring';
+    slotEl.appendChild(ring);
+    setTimeout(() => ring.remove(), 600);
+  }
+
+  function setTileArtInstant(t, newArtId) {
+    t.artId = newArtId;
+    t.artBox.innerHTML = getArtSVG(newArtId);
+    t.frontEl.classList.toggle('weird-glow', ART_LIST[newArtId].weird);
+  }
+
+  // 【欠陥(2)解消】表を向いたまま、旧絵柄がポフッと煙を出して弾け、新絵柄が目の前で飛び出す明快な書き換わり演出！
+  function morphTileArtVisibly(t, newArtId) {
+    const oldSvg = getArtSVG(t.artId);
+    t.artId = newArtId;
+    t.frontEl.classList.toggle('weird-glow', ART_LIST[newArtId].weird);
+
+    // 旧絵柄の残像ゴーストを重ねる
+    const ghost = document.createElement('div');
+    ghost.className = 'old-art-ghost';
+    ghost.innerHTML = oldSvg;
+    t.artStage.appendChild(ghost);
+
+    // ポフッ！とかわいい煙クラウド
+    const poof = document.createElement('div');
+    poof.className = 'poof-cloud';
+    poof.innerHTML = `<svg viewBox="0 0 100 100">
+      <circle cx="32" cy="48" r="22" fill="#fff3b0" opacity="0.9"/>
+      <circle cx="68" cy="48" r="22" fill="#ffc6ff" opacity="0.9"/>
+      <circle cx="50" cy="34" r="24" fill="#ffffff" opacity="0.95"/>
+      <circle cx="50" cy="64" r="22" fill="#caf0f8" opacity="0.9"/>
+    </svg>`;
+    t.artStage.appendChild(poof);
+
+    // 新絵柄をポップイン
+    t.artBox.innerHTML = getArtSVG(newArtId);
+    t.artBox.classList.remove('morph-in');
+    void t.artBox.offsetWidth;
+    t.artBox.classList.add('morph-in');
+
+    t.tileEl.classList.remove('mutating');
+    void t.tileEl.offsetWidth;
+    t.tileEl.classList.add('mutating');
+
+    setTimeout(() => {
+      ghost.remove();
+      poof.remove();
+      t.artBox.classList.remove('morph-in');
+    }, 660);
+  }
+
+  /* =========================================================================
+     8. スリムなコレクション帯（蓄積1）＆画面埋め尽くしステッカー増殖
+     ========================================================================= */
+  function appendCollectionBadge(artId) {
+    const item = document.createElement('div');
+    item.className = 'collected-item';
+    item.innerHTML = getArtSVG(artId);
+    item.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      ensureAudio();
+      lastActionTime = performance.now();
+      SFX.pop();
+      const r = item.getBoundingClientRect();
+      burstSparkles(r.left + r.width / 2, r.top + r.height / 2, 8);
+      const spot = pickEdgeSpot();
+      spawnRoamer(artId, spot.x, spot.y, true);
+    });
+    collectionTrack.appendChild(item);
+    collectionTrack.scrollLeft = collectionTrack.scrollWidth;
+  }
+
+  function addToCollectionAndScreen(artId, fromRect) {
+    const railRect = collectionTrack.getBoundingClientRect();
+    const flyer = document.createElement('div');
+    flyer.className = 'flying-clone';
+    flyer.style.width = '68px';
+    flyer.style.height = '68px';
+    flyer.style.left = `${fromRect.left + fromRect.width / 2 - 34}px`;
+    flyer.style.top = `${fromRect.top + fromRect.height / 2 - 34}px`;
+    flyer.innerHTML = getArtSVG(artId);
+    document.body.appendChild(flyer);
+
+    requestAnimationFrame(() => {
+      const destX = Math.min(railRect.right - 72, railRect.left + collectionTrack.children.length * 74);
+      flyer.style.left = `${Math.max(railRect.left, destX)}px`;
+      flyer.style.top = `${railRect.top + 4}px`;
+      flyer.style.transform = 'scale(1.02) rotate(10deg)';
+    });
+
+    setTimeout(() => {
+      flyer.remove();
+      appendCollectionBadge(artId);
+    }, 560);
+
+    // めくった数の蓄積で画面外周にも奇妙な絵がどんどん溜まっていく
+    const spot = pickEdgeSpot();
+    spawnRoamer(artId, spot.x, spot.y, false);
+  }
+
+  collectionBadge.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    ensureAudio();
+    lastActionTime = performance.now();
+    SFX.mutate();
+    roamers.forEach(r => {
+      r.vy = -5 - Math.random() * 4;
+      r.vx = (Math.random() - 0.5) * 7;
+    });
+  });
+
+  function pickEdgeSpot() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const side = Math.floor(Math.random() * 4);
+    if (side === 0) return { x: 42 + Math.random() * 75, y: 88 + Math.random() * (h - 185) };
+    if (side === 1) return { x: w - 42 - Math.random() * 75, y: 88 + Math.random() * (h - 185) };
+    if (side === 2) return { x: 100 + Math.random() * (w - 200), y: 76 + Math.random() * 34 };
+    return { x: 100 + Math.random() * (w - 200), y: h - 105 - Math.random() * 25 };
+  }
+
+  function spawnRoamer(artId, x, y, hasLegs = true) {
+    const el = document.createElement('div');
+    el.className = 'roamer';
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.innerHTML = `
+      <div class="roamer-card">${getArtSVG(artId)}</div>
+      ${hasLegs ? `<svg class="legs" viewBox="0 0 44 22">
+        <path d="M13 2v14H5" stroke="#ff477e" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <path d="M31 2v14h8" stroke="#ff477e" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>` : ''}
+    `;
+    roamLayer.appendChild(el);
+
+    const obj = {
+      el,
+      artId,
+      x,
+      y,
+      vx: (Math.random() - 0.5) * (hasLegs ? 2.6 : 0.8),
+      vy: (Math.random() - 0.5) * (hasLegs ? 2.2 : 0.8),
+      hasLegs,
+      phase: Math.random() * Math.PI * 2,
+      dragging: false
+    };
+
+    let pid = null;
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      ensureAudio();
+      lastActionTime = performance.now();
+      pid = e.pointerId;
+      obj.dragging = true;
+      el.setPointerCapture(pid);
+      SFX.pop();
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (!obj.dragging || e.pointerId !== pid) return;
+      obj.x = e.clientX;
+      obj.y = e.clientY;
+      el.style.left = `${obj.x}px`;
+      el.style.top = `${obj.y}px`;
+    });
+
+    const endDrag = (e) => {
+      if (e.pointerId !== pid) return;
+      obj.dragging = false;
+      obj.artId = pickStageWeird([obj.artId]);
+      el.querySelector('.roamer-card').innerHTML = getArtSVG(obj.artId);
+      burstSparkles(obj.x, obj.y, 7);
+      obj.vx = (Math.random() - 0.5) * 3.4;
+      obj.vy = (Math.random() - 0.5) * 3.4;
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+
+    roamers.push(obj);
+    if (roamers.length > 60) {
+      const old = roamers.shift();
+      old.el.remove();
+    }
+  }
+
+  /* =========================================================================
+     9. 目で追える波紋連鎖＆ちょこちょこ逃げる動き＆絶対合わない裏切りロジック
+     ========================================================================= */
+  function getNeighbors(index) {
+    const r = Math.floor(index / COLS);
+    const c = index % COLS;
+    const list = [];
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = r + dr;
+        const nc = c + dc;
+        if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS) {
+          list.push({ idx: nr * COLS + nc, dist: Math.abs(dr) + Math.abs(dc) });
+        }
+      }
+    }
+    return list;
+  }
+
+  // 【連鎖の可視化強化】中心から距離1→距離2へと順番に光る波紋リングが広がり、
+  // 隣のタイルも実際に表へひっくり返って目の前で絵が書き換わる連鎖！
+  function rippleChain(centerIdx, maxDist = 2) {
+    const r1 = Math.floor(centerIdx / COLS);
+    const c1 = centerIdx % COLS;
+
+    tiles.forEach((nt, idx) => {
+      if (idx === centerIdx || nt.escaping) return;
+      const r2 = Math.floor(idx / COLS);
+      const c2 = idx % COLS;
+      const dist = Math.abs(r1 - r2) + Math.abs(c1 - c2);
+
+      if (dist <= maxDist) {
+        // 距離ごとに160msずつ遅らせて波の伝播が目で追えるようにする
+        setTimeout(() => {
+          if (nt.escaping) return;
+          SFX.chain(dist);
+          showChainRing(nt.slotEl);
+
+          // キョロ目もびっくりして動く
+          nt.backEl.style.setProperty('--pupil-x', `${2 + Math.floor(Math.random() * 6)}px`);
+
+          if (nt.flipped) {
+            // すでに表向きの隣タイルは、目の前でポフッと別の絵に連鎖変身！
+            morphTileArtVisibly(nt, pickStageWeird([nt.artId]));
+            nt.tileEl.classList.remove('chain-open-shake');
+            void nt.tileEl.offsetWidth;
+            nt.tileEl.classList.add('chain-open-shake');
+            showEmote(nt.slotEl, 'star');
+          } else if (dist === 1 || Math.random() < 0.65) {
+            // 裏向きの隣タイルも、表へひっくり返って絵が書き換わる瞬間を見せてから戻る（または開いたまま残る）！
+            const nextW = pickStageWeird([nt.artId]);
+            if (Math.random() < 0.35) {
+              // 35%は連鎖で開いたまま奇妙な絵が盤面に溜まる！
+              nt.flipped = true;
+              nt.tileEl.classList.add('flipped');
+              setTimeout(() => morphTileArtVisibly(nt, nextW), 160);
+            } else {
+              // 一度表を見せて新絵柄に変わる様子をはっきり見せる
+              setTileArtInstant(nt, nextW);
+              nt.tileEl.classList.remove('chain-peek');
+              void nt.tileEl.offsetWidth;
+              nt.tileEl.classList.add('chain-peek');
+              setTimeout(() => nt.tileEl.classList.remove('chain-peek'), 880);
+            }
+            if (dist === 1) showEmote(nt.slotEl, 'sweat');
+          }
+        }, dist * 165);
+      }
+    });
+  }
+
+  // タイルがその場でひょいっと横に逃げてかわす予備動作（逃げる気配が見える）
+  function dodgeTileMotion(t, callback) {
+    SFX.dodge();
+    showEmote(t.slotEl, 'sweat');
+    const dirX = (Math.random() < 0.5 ? -1 : 1) * (18 + Math.random() * 12);
+    const dirY = (Math.random() < 0.5 ? -1 : 1) * (10 + Math.random() * 10);
+    const baseRotY = t.flipped ? 180 : 0;
+    t.tileEl.classList.add('dodging');
+    t.tileEl.style.transform = `translate(${dirX}px, ${dirY}px) rotateY(${baseRotY}deg) rotateZ(${dirX * 0.4}deg)`;
+    setTimeout(() => {
+      t.tileEl.style.transform = `translate(${-dirX * 0.7}px, ${-dirY * 0.5}px) rotateY(${baseRotY}deg) rotateZ(${-dirX * 0.3}deg)`;
+      setTimeout(() => {
+        t.tileEl.classList.remove('dodging');
+        t.tileEl.style.transform = '';
+        if (callback) callback();
+      }, 170);
+    }, 170);
+  }
+
+  // 【欠陥(2)解消】一瞬で消えるのではなく、足が生えて盤面を3〜4歩ぴょこぴょこ横切って足跡を残しながら逃げる！
+  function escapeTileWithVisibleSteps(t, rect) {
+    t.escaping = true;
+    const startX = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const dest = pickEdgeSpot();
+    const runArt = ART_LIST[t.artId].weird ? t.artId : pickStageWeird();
+    const tracePalette = ['#ff477e', '#ff9f1c', '#2ec4b6', '#8338ec', '#3a86ff'];
+    const footColor = tracePalette[escapeCount % tracePalette.length];
+
+    // 元スロットに点線の抜け殻跡を表示
+    stampFootprint(startX, startY, 0, footColor, false);
+    addTraceMeterBadge(footColor);
+    t.scarEl.classList.add('visible');
+
+    // 元タイルを隠して、代わりに足が生えたランナー要素を同位置に出現させる
+    t.tileEl.style.opacity = '0';
+    t.tileEl.style.pointerEvents = 'none';
+
+    const runner = document.createElement('div');
+    runner.className = 'escape-runner';
+    runner.style.width = `${rect.width * 0.88}px`;
+    runner.style.height = `${rect.height * 0.88}px`;
+    runner.style.left = `${startX - (rect.width * 0.44)}px`;
+    runner.style.top = `${startY - (rect.height * 0.44)}px`;
+    runner.innerHTML = `
+      ${getArtSVG(runArt)}
+      <svg class="runner-legs" viewBox="0 0 48 24">
+        <path d="M15 2v16H6" stroke="#ff477e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <path d="M33 2v16h9" stroke="#ff477e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>
+    `;
+    document.body.appendChild(runner);
+
+    // 4ステップでぴょこ・ぴょこ・ぴょこ・ぴょん！と盤面を歩いて外周まで逃げる
+    const STEPS = 4;
+    const ang = Math.atan2(dest.y - startY, dest.x - startX) + Math.PI / 2;
+
+    for (let s = 1; s <= STEPS; s++) {
+      setTimeout(() => {
+        const ratio = s / STEPS;
+        const zig = (s % 2 === 0 ? 1 : -1) * (s < STEPS ? 18 : 0);
+        const nx = startX + (dest.x - startX) * ratio + zig;
+        const ny = startY + (dest.y - startY) * ratio - Math.sin(ratio * Math.PI) * 28;
+        runner.style.left = `${nx - (rect.width * 0.44)}px`;
+        runner.style.top = `${ny - (rect.height * 0.44)}px`;
+        runner.style.transform = `scale(${1 - ratio * 0.25}) rotate(${(s % 2 === 0 ? 12 : -12)}deg)`;
+        SFX.step(s);
+        stampFootprint(nx, ny, ang, footColor, true);
+
+        if (s === STEPS) {
+          setTimeout(() => {
+            runner.remove();
+            spawnRoamer(runArt, dest.x, dest.y, true);
+            burstSparkles(dest.x, dest.y, 8);
+          }, 210);
+        }
+      }, s * 195);
+    }
+
+    // 少し後に新しいタイルがひょっこり補充される
+    setTimeout(() => {
+      t.flipped = false;
+      t.escaping = false;
+      t.tileEl.classList.remove('flipped', 'mutating');
+      setTileArtInstant(t, pickStageWeird());
+      t.tileEl.style.opacity = '1';
+      t.tileEl.style.pointerEvents = 'auto';
+      t.tileEl.classList.remove('spawning');
+      void t.tileEl.offsetWidth;
+      t.tileEl.classList.add('spawning');
+      SFX.pop();
+    }, 1250);
+  }
+
+  // 段階進行を加速させるヘルパー（短い遊びでも朝→昼→夕方→夜がどんどん進む）
+  function advanceStageProgress(amount) {
+    stageProgress += amount;
+    if (stageProgress >= STAGE_GOAL) {
+      applyStage(currentStage + 1, true);
+    } else {
+      updateStageProgressRing();
+    }
+  }
+
+  // タイルをタップ・めくったときの核ロジック
+  function onTileTap(idx) {
+    ensureAudio();
+    lastActionTime = performance.now();
+    const t = tiles[idx];
+    if (!t || t.escaping) return;
+
+    // すでに表向きのタイルをタップしたとき：その場でひょいっと逃げるか、目の前でさらに別の絵にモーフィング変身！
+    if (t.flipped && idx !== openTileIndex && !busyPair) {
+      totalFlips++;
+      advanceStageProgress(2.4);
+      const rect = t.slotEl.getBoundingClientRect();
+      if (Math.random() < 0.38) {
+        dodgeTileMotion(t, () => {
+          SFX.mutate();
+          const nextW = pickStageWeird([t.artId]);
+          morphTileArtVisibly(t, nextW);
+          addToCollectionAndScreen(nextW, rect);
+          rippleChain(idx, 2);
+        });
+      } else {
+        SFX.mutate();
+        const nextW = pickStageWeird([t.artId]);
+        morphTileArtVisibly(t, nextW);
+        burstSparkles(rect.left + rect.width / 2, rect.top + rect.height / 2, 9);
+        addToCollectionAndScreen(nextW, rect);
+        rippleChain(idx, 2);
+      }
+      return;
+    }
+
+    if (busyPair || idx === openTileIndex) return;
+
+    totalFlips++;
+    advanceStageProgress(3.4); // 3〜4回めくるごとに次の時間帯へ進む！
+    SFX.flip();
+    t.flipped = true;
+    t.tileEl.classList.remove('peeking', 'chain-peek');
+    t.tileEl.classList.add('flipped');
+
+    // 1枚目を開いたとき
+    if (openTileIndex === -1) {
+      openTileIndex = idx;
+      // 隣のタイル1枚が「こっちに同じ絵があるよ〜！」と135度開いて同じ絵柄をはっきりチラ見せして誘う
+      const neighbors = getNeighbors(idx).filter(n => !tiles[n.idx].flipped && !tiles[n.idx].escaping);
+      if (neighbors.length > 0) {
+        const bait = tiles[neighbors[Math.floor(Math.random() * neighbors.length)].idx];
+        setTileArtInstant(bait, t.artId);
+        setTimeout(() => {
+          if (!bait.flipped && !bait.escaping) {
+            bait.tileEl.classList.add('peeking');
+            showEmote(bait.slotEl, 'star');
+            setTimeout(() => bait.tileEl.classList.remove('peeking'), 900);
+          }
+        }, 180);
+      }
+      return;
+    }
+
+    // 2枚目を開いたとき：0.48秒間しっかり「同じ絵柄が揃った！」状態を見せてから、目の前で裏切る！
+    busyPair = true;
+    const firstIdx = openTileIndex;
+    const firstTile = tiles[firstIdx];
+    openTileIndex = -1;
+
+    setTileArtInstant(t, firstTile.artId);
+    SFX.almost();
+
+    setTimeout(() => {
+      const trickRoll = Math.random();
+      const firstRect = firstTile.slotEl.getBoundingClientRect();
+      const secondRect = t.slotEl.getBoundingClientRect();
+
+      if (trickRoll < 0.42) {
+        // 【裏切りA】1枚目が表向きのまま目の前でポフッ！と奇妙な絵にモーフィング変身！
+        SFX.mutate();
+        const weirdId = pickStageWeird([firstTile.artId, t.artId]);
+        morphTileArtVisibly(firstTile, weirdId);
+        showEmote(firstTile.slotEl, 'star');
+        showEmote(t.slotEl, 'sweat');
+        burstSparkles(firstRect.left + firstRect.width / 2, firstRect.top + firstRect.height / 2, 12);
+        addToCollectionAndScreen(weirdId, firstRect);
+        rippleChain(firstIdx, 2);
+        finishNonMatch(firstTile, t);
+
+      } else if (trickRoll < 0.78) {
+        // 【裏切りB】2枚目がひょいっとかわしてから、足が生えてぴょこぴょこ4歩で逃げていく！
+        dodgeTileMotion(t, () => {
+          escapeTileWithVisibleSteps(t, secondRect);
+          SFX.mutate();
+          const weirdId = pickStageWeird([firstTile.artId]);
+          morphTileArtVisibly(firstTile, weirdId);
+          addToCollectionAndScreen(weirdId, firstRect);
+          rippleChain(idx, 2);
+          finishNonMatch(firstTile, null);
+        });
+
+      } else {
+        // 【裏切りC】両方とも目の前で別々の奇妙な絵にポフッ！と同時モーフィング大変身！
+        SFX.mutate();
+        const w1 = pickStageWeird([firstTile.artId]);
+        const w2 = pickStageWeird([firstTile.artId, w1]);
+        morphTileArtVisibly(firstTile, w1);
+        morphTileArtVisibly(t, w2);
+        burstSparkles(firstRect.left + firstRect.width / 2, firstRect.top + firstRect.height / 2, 10);
+        burstSparkles(secondRect.left + secondRect.width / 2, secondRect.top + secondRect.height / 2, 10);
+        addToCollectionAndScreen(w1, firstRect);
+        addToCollectionAndScreen(w2, secondRect);
+        rippleChain(idx, 2);
+        finishNonMatch(firstTile, t);
+      }
+    }, 480);
+  }
+
+  function finishNonMatch(t1, t2) {
+    setTimeout(() => {
+      // 書き換わった奇妙な絵は高確率で表向きのまま盤面に残り、画面がどんどん奇妙な絵で埋まっていく！
+      const stayChance = Math.min(0.82, 0.42 + totalFlips * 0.03);
+      [t1, t2].forEach(tile => {
+        if (!tile || tile.escaping) return;
+        tile.tileEl.classList.remove('mutating');
+        if (Math.random() > stayChance) {
+          tile.flipped = false;
+          tile.tileEl.classList.remove('flipped');
+        }
+      });
+      busyPair = false;
+    }, 1150);
+  }
+
+  /* =========================================================================
+     10. 盤面ビルド（初期状態から数枚が表向き・チラ見せ・コレクション入りで賑やかに！）
+     ========================================================================= */
+  function buildBoard() {
+    boardEl.innerHTML = '';
+    const initPalette = STAGES[0].cardPalette;
+
+    for (let i = 0; i < TOTAL_TILES; i++) {
+      const slotEl = document.createElement('div');
+      slotEl.className = 'slot';
+
+      const scarEl = document.createElement('div');
+      scarEl.className = 'slot-scar';
+      scarEl.innerHTML = `<svg viewBox="0 0 40 40" width="34" height="34" opacity="0.65">
+        <ellipse cx="14" cy="24" rx="4.2" ry="6.2" fill="#ff595e"/><circle cx="11" cy="15" r="2" fill="#ff595e"/><circle cx="16" cy="15" r="2" fill="#ff595e"/>
+        <ellipse cx="26" cy="18" rx="4.2" ry="6.2" fill="#8338ec"/><circle cx="23" cy="9" r="2" fill="#8338ec"/><circle cx="28" cy="9" r="2" fill="#8338ec"/>
+      </svg>`;
+
+      const tileEl = document.createElement('div');
+      tileEl.className = 'tile';
+
+      // 単一オレンジではない、パステル多色＋4種模様の裏面
+      const backEl = document.createElement('div');
+      const patClass = BACK_PATTERNS[i % BACK_PATTERNS.length];
+      backEl.className = `tile-face tile-back ${patClass}`;
+      backEl.style.setProperty('--card-bg', initPalette[(i + Math.floor(i / COLS)) % initPalette.length]);
+      backEl.innerHTML = `
+        <div class="tile-back-inner">
+          <div class="shy-eyes"><div class="shy-eye"></div><div class="shy-eye"></div></div>
+          <div class="shy-mouth"></div>
+        </div>
+      `;
+
+      const frontEl = document.createElement('div');
+      frontEl.className = 'tile-face tile-front';
+      const artStage = document.createElement('div');
+      artStage.className = 'art-stage';
+      const artBox = document.createElement('div');
+      artBox.className = 'art-box';
+      artStage.appendChild(artBox);
+      frontEl.appendChild(artStage);
+
+      tileEl.appendChild(backEl);
+      tileEl.appendChild(frontEl);
+      slotEl.appendChild(scarEl);
+      slotEl.appendChild(tileEl);
+      boardEl.appendChild(slotEl);
+
+      const initArt = i % 2 === 0 ? 0 : 1;
+      const tObj = {
+        index: i,
+        slotEl,
+        scarEl,
+        tileEl,
+        backEl,
+        frontEl,
+        artStage,
+        artBox,
+        artId: initArt,
+        flipped: false,
+        escaping: false
+      };
+      setTileArtInstant(tObj, initArt);
+      tiles.push(tObj);
+
+      // タップ＆ドラッグ操作（ドラッグで他のタイルに重ねようとすると、下のタイルがひょいっと逃げて変身！）
+      let startX = 0, startY = 0, moved = false, dragging = false, activePid = null;
+
+      tileEl.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        ensureAudio();
+        lastActionTime = performance.now();
+        if (tObj.escaping) return;
+        activePid = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        moved = false;
+        dragging = true;
+        tileEl.setPointerCapture(activePid);
+      });
+
+      tileEl.addEventListener('pointermove', (e) => {
+        if (!dragging || e.pointerId !== activePid) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (Math.hypot(dx, dy) > 12) {
+          moved = true;
+          tileEl.classList.add('dragging');
+          const rotY = tObj.flipped ? 180 : 0;
+          tileEl.style.transform = `translate(${dx}px, ${dy}px) rotateY(${rotY}deg) scale(1.08)`;
+
+          // 近づけられた他のタイルがびっくりしてひょいっと横に逃げ＆目の前で変身！
+          tiles.forEach((other, oIdx) => {
+            if (oIdx === i || other.escaping) return;
+            const r = other.slotEl.getBoundingClientRect();
+            if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) {
+              if (!other.panickedRecently) {
+                other.panickedRecently = true;
+                other.flipped = true;
+                other.tileEl.classList.add('flipped');
+                dodgeTileMotion(other, () => {
+                  morphTileArtVisibly(other, pickStageWeird([tObj.artId, other.artId]));
+                });
+                showChainRing(other.slotEl);
+                setTimeout(() => { other.panickedRecently = false; }, 720);
+              }
+            }
+          });
+        }
+      });
+
+      const finishPointer = (e) => {
+        if (!dragging || e.pointerId !== activePid) return;
+        dragging = false;
+        tileEl.classList.remove('dragging');
+        tileEl.style.transform = '';
+        if (!moved) {
+          onTileTap(i);
+        } else {
+          advanceStageProgress(2.5);
+          SFX.mutate();
+          tObj.flipped = true;
+          tObj.tileEl.classList.add('flipped');
+          const wId = pickStageWeird([tObj.artId]);
+          morphTileArtVisibly(tObj, wId);
+          const rect = tObj.slotEl.getBoundingClientRect();
+          addToCollectionAndScreen(wId, rect);
+          rippleChain(i, 1);
+        }
+      };
+
+      tileEl.addEventListener('pointerup', finishPointer);
+      tileEl.addEventListener('pointercancel', finishPointer);
+    }
+
+    // 起動直後から「うらおもてが怪しい！」と一目でわかる初期配置：
+    // 4枚は最初から奇妙な絵で表向き、2枚はチラ見せ中、下部帯にも初期2個入り、外周にも1匹お散歩中！
+    const preOpen = [2, 9, 14, 21];
+    preOpen.forEach((idx, k) => {
+      const wId = 8 + k;
+      tiles[idx].flipped = true;
+      tiles[idx].tileEl.classList.add('flipped');
+      setTileArtInstant(tiles[idx], wId);
+    });
+    appendCollectionBadge(8);
+    appendCollectionBadge(9);
+    spawnRoamer(13, 64, 220, true);
+
+    setTimeout(() => {
+      if (!tiles[7].flipped) {
+        setTileArtInstant(tiles[7], 10);
+        tiles[7].tileEl.classList.add('peeking');
+        setTimeout(() => tiles[7].tileEl.classList.remove('peeking'), 1200);
+      }
+    }, 600);
+  }
+
+  /* =========================================================================
+     11. メインループ（短い遊びでも進む時間帯・放置30秒以上の自律いたずら）
+     ========================================================================= */
+  let lastFrame = performance.now();
+  let idleAccum = 0;
+
+  function tick(now) {
+    const dt = Math.min(0.1, (now - lastFrame) / 1000);
+    lastFrame = now;
+
+    // 時間経過だけでも約12秒ごとに朝→昼→夕方→夜→朝…とテンポよく段階変化が進む！
+    advanceStageProgress(dt);
+
+    // 逃げたタイル＆外周ステッカーのちょこちょこ行進
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    roamers.forEach(r => {
+      if (r.dragging) return;
+      r.phase += dt * (r.hasLegs ? 9.5 : 3.2);
+      r.x += r.vx;
+      r.y += r.vy;
+
+      if (r.x < 38) { r.x = 38; r.vx = Math.abs(r.vx); }
+      if (r.x > w - 38) { r.x = w - 38; r.vx = -Math.abs(r.vx); }
+      if (r.y < 72) { r.y = 72; r.vy = Math.abs(r.vy); }
+      if (r.y > h - 84) { r.y = h - 84; r.vy = -Math.abs(r.vy); }
+
+      // 盤面中央を避けて外周をにぎやかに囲む
+      const cx = w * 0.5, cy = h * 0.49;
+      if (Math.abs(r.x - cx) < w * 0.31 && Math.abs(r.y - cy) < h * 0.25) {
+        r.vx += (r.x < cx ? -0.22 : 0.22);
+        r.vy += (r.y < cy ? -0.22 : 0.22);
+      }
+
+      const maxSpd = r.hasLegs ? 2.3 : 0.85;
+      const spd = Math.hypot(r.vx, r.vy);
+      if (spd > maxSpd) {
+        r.vx = (r.vx / spd) * maxSpd;
+        r.vy = (r.vy / spd) * maxSpd;
+      }
+
+      const tilt = Math.sin(r.phase) * (r.hasLegs ? 10 : 4);
+      const hop = r.hasLegs ? Math.abs(Math.sin(r.phase)) * -6 : 0;
+      r.el.style.left = `${r.x}px`;
+      r.el.style.top = `${r.y + hop}px`;
+      r.el.style.transform = `rotate(${tilt}deg)`;
+    });
+
+    // 無操作時も常にタイルがそわそわ・チラ見せ・モーフィング変身・散歩を続ける（30秒以上放置でさらに活発）
+    const idleSec = (now - lastActionTime) / 1000;
+    if (idleSec > 2.6) {
+      idleAccum += dt;
+      const interval = idleSec >= 30 ? 0.8 : 1.35;
+      if (idleAccum >= interval) {
+        idleAccum = 0;
+        doIdleMischief(idleSec >= 30);
+      }
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  function doIdleMischief(deepIdle) {
+    const candidates = tiles.filter(t => !t.escaping);
+    if (!candidates.length) return;
+    const pick = candidates[Math.floor(Math.random() * candidates.length)];
+
+    pick.tileEl.style.setProperty('--ry', pick.flipped ? '180deg' : '0deg');
+    pick.tileEl.classList.remove('idle-wiggle');
+    void pick.tileEl.offsetWidth;
+    pick.tileEl.classList.add('idle-wiggle');
+    pick.backEl.style.setProperty('--pupil-x', `${1 + Math.floor(Math.random() * 7)}px`);
+
+    const roll = Math.random();
+    if (pick.flipped && roll < 0.55) {
+      // 表向きタイルが目の前でポフッと別の奇妙な絵に書き換わり、隣にも波紋が広がる！
+      morphTileArtVisibly(pick, pickStageWeird([pick.artId]));
+      rippleChain(pick.index, 1);
+    } else if (!pick.flipped && roll < 0.6) {
+      // 裏向きタイルが135度開いて奇妙な絵をチラ見せ
+      setTileArtInstant(pick, pickStageWeird([pick.artId]));
+      pick.tileEl.classList.add('peeking');
+      setTimeout(() => pick.tileEl.classList.remove('peeking'), 780);
+    } else if (roll < 0.85) {
+      // 勝手にひっくり返って波紋連鎖
+      pick.flipped = !pick.flipped;
+      pick.tileEl.classList.toggle('flipped', pick.flipped);
+      if (pick.flipped) {
+        morphTileArtVisibly(pick, pickStageWeird([pick.artId]));
+        rippleChain(pick.index, 1);
+      }
+    } else if (deepIdle) {
+      // 30秒以上の放置でも勝手に足が生えてぴょこぴょこ散歩へ出る！
+      const rect = pick.slotEl.getBoundingClientRect();
+      escapeTileWithVisibleSteps(pick, rect);
+    }
+  }
+
+  /* =========================================================================
+     12. 起動
+     ========================================================================= */
+  document.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+  document.addEventListener('contextmenu', e => e.preventDefault());
+
+  resizeCanvas();
+  buildBoard();
+  applyStage(0, false);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
